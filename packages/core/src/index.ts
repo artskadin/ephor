@@ -25,7 +25,10 @@ export {
   IncidentParamsSchema,
   type IncidentReadResult,
   IncidentReadSchema,
+  type IncidentReadState,
   type IncidentSummary,
+  IncidentUnreadQuerySchema,
+  type IncidentUnreadResponse,
 } from "./api/incidents";
 export {
   METRICS_QUERY_DEFAULT_LIMIT,

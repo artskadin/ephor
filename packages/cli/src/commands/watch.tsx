@@ -2,12 +2,15 @@ import { render } from "ink";
 import { UsageError } from "../exit-code";
 import type { Notify } from "../notify/desktop-notifier";
 import type { NotifyLevel } from "../notify/transitions";
+import { type JournalSource, JournalStore } from "../render/journal-store";
+import { terminalText } from "../render/journal-text";
 import { Scroll } from "../render/scroll";
 import { Watch } from "../render/watch";
 import { type WatchSource, WatchStore } from "../render/watch-store";
 
 interface WatchOptions {
   source: WatchSource;
+  journalSource?: JournalSource;
   intervalMs: number;
   colour: boolean;
   stdout: NodeJS.WriteStream;
@@ -51,6 +54,10 @@ export async function runWatch(options: WatchOptions): Promise<void> {
     notify: options.notify,
     notifyOn: options.notifyOn,
   });
+  const journal =
+    options.journalSource === undefined
+      ? undefined
+      : new JournalStore(options.journalSource, () => store.read().state.now);
 
   const scroll = new Scroll();
   const { promise: quitted, resolve: quit } = Promise.withResolvers<void>();
@@ -60,6 +67,7 @@ export async function runWatch(options: WatchOptions): Promise<void> {
     const mounted = render(
       <Watch
         store={store}
+        journal={journal}
         apiUrl={options.source.apiUrl}
         remote={options.source.remote}
         colour={options.colour}
@@ -67,6 +75,7 @@ export async function runWatch(options: WatchOptions): Promise<void> {
         scroll={scroll}
         columns={stdout.columns}
         rows={stdout.rows}
+        afterFrame={() => instance?.waitUntilRenderFlush() ?? Promise.resolve()}
         onQuit={quit}
       />,
       {
@@ -105,6 +114,7 @@ export async function runWatch(options: WatchOptions): Promise<void> {
     }, RESIZE_SETTLE_MS);
   };
 
+  let readError: string | undefined;
   try {
     stdout.write(ENTER_ALTERNATE_SCREEN);
     instance = mount();
@@ -115,10 +125,13 @@ export async function runWatch(options: WatchOptions): Promise<void> {
     await quitted;
   } finally {
     store.stop();
+    const savingReads = journal?.stop();
     clearTimeout(settling);
     stdout.off("resize", redraw);
     for (const signal of STOP_SIGNALS) process.off(signal, quit);
     instance?.unmount();
     stdout.write(LEAVE_ALTERNATE_SCREEN);
+    readError = await savingReads;
   }
+  if (readError !== undefined) throw new UsageError(terminalText(readError));
 }

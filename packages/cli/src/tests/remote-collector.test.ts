@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ApiError } from "../api-client";
 import { RemoteCollector } from "../remote-collector";
 import type { Tunnel } from "../tunnel";
+import { journalCard, journalDetail, journalEvent } from "./journal-data";
 import { closedPortUrl, collectorOf, stateOf, TOKEN } from "./test-server";
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -42,6 +43,36 @@ function remoteOf(open: () => Promise<Tunnel>, token = TOKEN) {
 }
 
 describe("RemoteCollector", () => {
+  it("reads and marks the journal through the same tunnel as node state", async () => {
+    const event = journalEvent(103);
+    const incidentList = {
+      from: 100,
+      to: 200,
+      incidents: [journalCard(42, event)],
+      nextBeforeId: null,
+    };
+    const incidentDetail = journalDetail(42, [event]);
+    const incidentRead = { readThroughEventId: event.id, unread: false };
+    const incidentQueue = { count: 1, ids: [42] };
+    const collector = await collectorOf(stateOf(), {
+      incidentList,
+      incidentDetail,
+      incidentRead,
+      incidentQueue,
+    });
+    cleanups.push(collector.close);
+    const tunnels = tunnelsTo(collector.url);
+    const remote = remoteOf(tunnels.open);
+    await remote.state();
+    await expect(remote.unreadIncidents(true)).resolves.toEqual(incidentQueue);
+    await expect(remote.incidents({})).resolves.toEqual(incidentList);
+    await expect(remote.incident(42, {})).resolves.toEqual(incidentDetail);
+    await expect(remote.markIncidentRead(42, event.id)).resolves.toEqual(
+      incidentRead,
+    );
+    expect(tunnels.opened).toHaveLength(1);
+  });
+
   it("names itself by the remote, never as a loopback address", () => {
     expect(remoteOf(tunnelsTo("http://127.0.0.1:1").open).apiUrl).toBe(
       "ssh://bastion",

@@ -8,6 +8,7 @@ import type {
   IncidentReadResult,
   IncidentSubject,
   IncidentSummary,
+  IncidentUnreadResponse,
   ObservationStopReason,
 } from "@ephorate/core";
 
@@ -44,6 +45,25 @@ const CARD_COLUMNS = `
   i.id, i.subject_json, i.state, i.first_observed_at, i.last_event_at,
   i.last_event_id, i.read_through_event_id, i.ended_at, i.end_reason
 `;
+const UNREAD = "last_event_id > COALESCE(read_through_event_id, 0)";
+
+export function unreadIncidents(
+  database: DatabaseSync,
+  withQueue: boolean,
+): IncidentUnreadResponse {
+  if (withQueue) {
+    const rows = database
+      .prepare(`SELECT id FROM incidents WHERE ${UNREAD} ORDER BY id DESC`)
+      .all() as unknown as { id: number }[];
+    const ids = rows.map(({ id }) => id);
+    return { count: ids.length, ids };
+  }
+
+  const row = database
+    .prepare(`SELECT COUNT(*) AS count FROM incidents WHERE ${UNREAD}`)
+    .get() as { count: number };
+  return { count: row.count };
+}
 
 export function listIncidents(
   database: DatabaseSync,

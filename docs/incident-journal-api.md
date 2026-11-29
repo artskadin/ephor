@@ -8,9 +8,10 @@ BASE=http://127.0.0.1:31556
 curl -H "Authorization: Bearer $EPHOR_TOKEN" "$BASE/api/incidents?node=gateway"
 ```
 
-The three operations are deliberately separate: the list needs one row
-per episode, the detail needs a timeline, and marking events read changes
-state. The endpoint return types and input schemas live in
+The operations are deliberately separate: the list needs one row per
+episode, the detail needs its events, and marking events read changes
+state. The unread count does not fetch either cards or events.
+The endpoint return types and input schemas live in
 [`core/src/api/incidents.ts`](../packages/core/src/api/incidents.ts).
 
 ## `GET /api/incidents`: list episodes
@@ -97,6 +98,18 @@ event in one SQL statement. It does not load the full timeline of each
 card. Loading `limit + 1` rows tells the server whether another page
 exists without a separate total count. See
 [`journal-reader.ts`](../packages/collector/src/storage/journal-reader.ts).
+
+## `GET /api/incidents/unread`: count or capture a queue
+
+Returns `{"count":3}` across all stored history, without a node or time
+filter. A card counts once if it has at least one event beyond its read
+cursor, regardless of whether the episode is open or closed.
+
+With `?queue=1`, the same response includes `ids`, sorted newest opening
+ID first, for example `{"count":3,"ids":[43,42,17]}`. The count and IDs
+come from the same snapshot. This returns all matching IDs, not the
+cards or their events. Clients can keep the array while browsing even
+if individual cards become read. Both requests are read-only.
 
 ## `GET /api/incidents/:id`: card and events
 
@@ -204,5 +217,5 @@ decimal numbers; no empty strings, exponent notation or repeated scalar
 parameters. IDs in the JSON body are numbers rather than strings. Unsafe
 integers beyond JavaScript's exact range are rejected. The GET responses
 use `Cache-Control: no-store` because incident state and read cursors
-change. No journal screen or collector-wide coverage gap API is included
-in this slice.
+change. The [`watch` Journal tab](watch-journal.md) uses these routes.
+There is no collector-wide coverage gap API yet.

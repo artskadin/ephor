@@ -3,6 +3,12 @@ import type {
   AcknowledgeRequest,
   CheckRequest,
   CheckResponse,
+  IncidentDetailResponse,
+  IncidentEventsQuery,
+  IncidentListQuery,
+  IncidentListResponse,
+  IncidentReadState,
+  IncidentUnreadResponse,
   RemovedAcknowledgementResponse,
   StateResponse,
 } from "@ephorate/core";
@@ -37,6 +43,28 @@ export class RemoteCollector {
 
   state(): Promise<StateResponse> {
     return this.call((client) => client.state());
+  }
+
+  incidents(query: IncidentListQuery): Promise<IncidentListResponse> {
+    return this.call((client) => client.incidents(query));
+  }
+
+  unreadIncidents(withQueue: boolean): Promise<IncidentUnreadResponse> {
+    return this.call((client) => client.unreadIncidents(withQueue));
+  }
+
+  incident(
+    id: number,
+    query: IncidentEventsQuery,
+  ): Promise<IncidentDetailResponse> {
+    return this.call((client) => client.incident(id, query));
+  }
+
+  markIncidentRead(
+    id: number,
+    throughEventId: number,
+  ): Promise<IncidentReadState> {
+    return this.call((client) => client.markIncidentRead(id, throughEventId));
   }
 
   check(request: CheckRequest): Promise<CheckResponse> {

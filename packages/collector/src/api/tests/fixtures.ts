@@ -54,6 +54,7 @@ export function storageOf(points: readonly MetricPoint[]): Storage & {
     migrate: async () => {},
     reconcileIncidents: async () => {},
     listIncidents: async () => [],
+    unreadIncidents: async () => ({ count: 0 }),
     getIncident: async () => undefined,
     markIncidentRead: async () => ({ kind: "unknown_incident" }),
     write: async () => {},

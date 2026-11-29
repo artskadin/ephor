@@ -4,8 +4,9 @@
 or not. A `check` through `serve` goes through the same writer. A standalone
 `check` uses an in-memory database and has no durable journal.
 The [journal API](incident-journal-api.md) reads incidents and updates
-the read cursor. There is no journal tab or collector checkpoint for
-gaps across sleep and process restarts yet. Provider errors are recorded
+the read cursor. [`watch` has a Journal tab](watch-journal.md). There is
+no collector checkpoint for gaps across sleep and process restarts yet.
+Provider errors are recorded
 as measurement failures for the affected checks; grouping explicitly
 shared provider failures is separate.
 

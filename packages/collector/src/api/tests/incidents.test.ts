@@ -93,6 +93,7 @@ describe("incident API with SQLite", () => {
   it.each([
     { method: "GET", url: "/api/incidents?from=bad" },
     { method: "GET", url: "/api/incidents/bad" },
+    { method: "GET", url: "/api/incidents/unread" },
     { method: "POST", url: "/api/incidents/1/read" },
   ] as const)(
     "requires authentication before validation for $method $url",
@@ -199,6 +200,41 @@ describe("incident API with SQLite", () => {
       ),
     ).toEqual([[1, "changed"]]);
     expect(second.nextBeforeId).toBeNull();
+  });
+
+  it("counts unread cards across all history and returns a queue of only their IDs on demand", async () => {
+    await write("retired", NOW - 3 * 86_400);
+    await write("retired", NOW - 2 * 86_400, healthy);
+    for (let id = 2; id <= 13; id++) {
+      await write(`node-${id}`, NOW);
+      if (id >= 4) expect((await mark(id, id + 1)).statusCode).toBe(200);
+    }
+    await write("node-3", NOW, critical);
+
+    const count = await get("/api/incidents/unread");
+    expect(count.statusCode).toBe(200);
+    expect(count.headers["cache-control"]).toBe("no-store");
+    expect(count.json()).toEqual({ count: 3 });
+    const queue = await get("/api/incidents/unread?queue=1");
+    expect(queue.json()).toEqual({ count: 3, ids: [3, 2, 1] });
+    expect((await get("/api/incidents/unread?queue=true")).statusCode).toBe(
+      400,
+    );
+
+    // Reading only the opening event still leaves the changed event unread.
+    expect((await mark(3, 4)).json()).toEqual({
+      readThroughEventId: 4,
+      unread: true,
+    });
+    expect((await get("/api/incidents/unread")).json()).toEqual({ count: 3 });
+    expect((await mark(3, 15)).json()).toEqual({
+      readThroughEventId: 15,
+      unread: false,
+    });
+    expect((await get("/api/incidents/unread?queue=1")).json()).toEqual({
+      count: 2,
+      ids: [2, 1],
+    });
   });
 
   it("reads one episode's events by id, without marking anything read", async () => {

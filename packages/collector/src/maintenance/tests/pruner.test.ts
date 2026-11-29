@@ -33,6 +33,9 @@ class FakeStorage implements Storage {
   async listIncidents() {
     return [];
   }
+  async unreadIncidents() {
+    return { count: 0 };
+  }
   async getIncident() {
     return undefined;
   }

@@ -1,10 +1,12 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import type { StateResponse } from "@ephorate/core";
-import { describe, expect, it } from "vitest";
+import type { IncidentReadState, StateResponse } from "@ephorate/core";
+import { describe, expect, it, vi } from "vitest";
 import { ApiClient, ApiError } from "../api-client";
 import { runWatch } from "../commands/watch";
 import { UsageError } from "../exit-code";
+import type { JournalSource } from "../render/journal-store";
+import { journalCard, journalDetail, journalEvent } from "./journal-data";
 import { closedPortUrl, stateOf, TOKEN } from "./test-server";
 
 const ENTER_ALTERNATE_SCREEN = "\u001b[?1049h";
@@ -132,4 +134,79 @@ describe("runWatch", () => {
 
     expect(terminal.output().endsWith(LEAVE_ALTERNATE_SCREEN)).toBe(true);
   }, 10_000);
+
+  it("quits the screen immediately but waits for shown events from the previous card", async () => {
+    const terminal = fakeTerminal(100);
+    const first = Promise.withResolvers<IncidentReadState>();
+    const final = Promise.withResolvers<IncidentReadState>();
+    const mark = vi
+      .fn<JournalSource["markIncidentRead"]>()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => final.promise);
+    const opening = journalEvent(10, 96);
+    const rest = [journalEvent(12, 97), journalEvent(14, 98)];
+    const card = journalCard(8, rest[1]);
+    const finished = runWatch({
+      ...refusing(true, "http://127.0.0.1:31556"),
+      stdout: terminal.stdout,
+      stdin: terminal.stdin,
+      source: {
+        apiUrl: "http://127.0.0.1:31556",
+        state: async () => stateOf({ name: "gateway", status: "ok" }),
+      },
+      journalSource: {
+        incidents: async () => ({
+          from: 0,
+          to: 1,
+          nextBeforeId: null,
+          incidents: [card, journalCard(7, journalEvent(11))],
+        }),
+        unreadIncidents: async () => ({ count: 2 }),
+        incident: async (id, { afterEventId }) => {
+          if (id === 7) return journalDetail(7, []);
+          return {
+            incident: card,
+            events: afterEventId === undefined ? [opening] : rest,
+            nextAfterEventId: afterEventId === undefined ? 10 : null,
+          };
+        },
+        markIncidentRead: mark,
+      },
+    });
+    let exited = false;
+    const exit = finished.then(() => {
+      exited = true;
+    });
+    try {
+      await until(() => terminal.output().includes("[Nodes]"));
+      terminal.stdin.write("\t");
+      await until(() => terminal.output().includes("> * #8"));
+      terminal.stdin.write("\r");
+      await until(() => mark.mock.calls.length === 1);
+      terminal.stdin.write("j");
+      await until(() => terminal.output().includes("Changed: 97%"));
+      // The next event frame must finish flushing before we leave the card.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      terminal.stdin.write("\u001b[C");
+      await until(() => terminal.output().includes("#7 · gateway / disk"));
+      terminal.stdin.write("q");
+      await until(() => terminal.output().includes(LEAVE_ALTERNATE_SCREEN));
+      expect(exited).toBe(false);
+      expect(mark.mock.calls).toEqual([[8, 10]]);
+      first.resolve({ readThroughEventId: 10, unread: true });
+      await until(() => mark.mock.calls.length === 2);
+      expect(mark.mock.calls).toEqual([
+        [8, 10],
+        [8, 14],
+      ]);
+      expect(exited).toBe(false);
+      final.resolve({ readThroughEventId: 14, unread: false });
+      await exit;
+    } finally {
+      first.resolve({ readThroughEventId: 10, unread: true });
+      final.resolve({ readThroughEventId: 14, unread: false });
+      terminal.stdin.write("q");
+      await exit;
+    }
+  });
 });

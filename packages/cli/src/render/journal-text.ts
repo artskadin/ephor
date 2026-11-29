@@ -1,0 +1,146 @@
+import type {
+  CountryEvidence,
+  IncidentDetailResponse,
+  IncidentEvent,
+  IncidentSubject,
+} from "@ephorate/core";
+
+const STATES = {
+  open: "Open",
+  recovered: "Recovered",
+  observation_stopped: "Stopped",
+} as const;
+const EVENTS = {
+  opened: "Opened",
+  changed: "Changed",
+  recovered: "Recovered",
+  measurement_lost: "Measurement lost",
+  measurement_resumed: "Measurement resumed",
+  observation_stopped: "Observation stopped",
+} as const;
+
+export function journalState(
+  state: IncidentDetailResponse["incident"]["state"],
+): string {
+  return STATES[state];
+}
+
+export function journalSubject(subject: IncidentSubject): string {
+  let check: string;
+  if (subject.kind === "network") {
+    check = subject.endpoint.name;
+  } else {
+    switch (subject.check.kind) {
+      case "threshold":
+        check = subject.check.metric
+          .replace(/^system\./u, "")
+          .replace(/_percent$/u, "");
+        break;
+      case "port_audit":
+        check = "ports";
+        break;
+      case "endpoint":
+        check = `${subject.check.endpoint.name} measurement`;
+        break;
+      case "probe":
+        check = `${subject.check.probe} measurement`;
+        break;
+      case "port_inventory":
+        check = "port inventory";
+        break;
+    }
+  }
+  return terminalText(`${subject.nodeName} / ${check}`);
+}
+
+export function journalDestination(
+  subject: IncidentSubject,
+): string | undefined {
+  const endpoint =
+    subject.kind === "network"
+      ? subject.endpoint
+      : subject.kind === "measurement" && subject.check.kind === "endpoint"
+        ? subject.check.endpoint
+        : undefined;
+  return endpoint === undefined
+    ? undefined
+    : terminalText(
+        `${endpoint.transport.toUpperCase()} ${endpoint.destination}`,
+      );
+}
+
+export function journalEventText(
+  event: IncidentEvent,
+  subject: IncidentSubject,
+): string {
+  const state = EVENTS[event.kind];
+  if (event.kind === "observation_stopped") {
+    return `${state}: ${event.reason === "rule_changed" ? "observation rule changed" : "check no longer monitored"}`;
+  }
+  const { evidence } = event.assessment;
+  switch (evidence.kind) {
+    case "network":
+      return terminalText(
+        `${state}: ${evidence.verdict} · ${countriesText(evidence.countries)}`,
+      );
+    case "threshold": {
+      const check =
+        subject.kind === "system" && subject.check.kind === "threshold"
+          ? subject.check
+          : undefined;
+      const unit = check?.metric.endsWith("_percent")
+        ? "%"
+        : check?.metric.endsWith("_mbps")
+          ? " Mbit/s"
+          : "";
+      const level =
+        event.assessment.state === "breached"
+          ? event.assessment.severity
+          : undefined;
+      const bound = level === undefined ? undefined : check?.threshold[level];
+      const comparison =
+        bound === undefined
+          ? ""
+          : ` ${check?.threshold.worseWhen ?? "past"} ${level === "warn" ? "warning" : "critical"} threshold ${bound}${unit}`;
+      return `${state}: ${evidence.value}${unit}${comparison}`;
+    }
+    case "port_audit": {
+      const changes = [
+        ...(evidence.missing.length
+          ? [`missing ${evidence.missing.join(", ")}`]
+          : []),
+        ...(evidence.undeclared.length
+          ? [`extra ${evidence.undeclared.join(", ")}`]
+          : []),
+      ];
+      return `${state}: ${changes.length ? changes.join("; ") : "ports match configuration"}`;
+    }
+    case "measurement": {
+      const reason = (evidence.detail ?? evidence.reason).replaceAll("_", " ");
+      const coverage = evidence.countries?.length
+        ? ` · ${countriesText(evidence.countries)}`
+        : "";
+      return terminalText(`${state}: ${reason}${coverage}`);
+    }
+  }
+}
+
+export function journalTime(seconds: number): string {
+  return `${new Date(seconds * 1000).toISOString().slice(0, 16).replace("T", " ")}Z`;
+}
+
+/** Evidence may contain SSH stderr or text from a remote collector. */
+export function terminalText(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+}
+
+function countriesText(countries: readonly CountryEvidence[]): string {
+  return countries
+    .map(({ country, selected, reported, passed, role }) => {
+      const label = `${country}${role === "control" ? " (control)" : ""}`;
+      if (selected === 0) return `${label}: no points`;
+      if (reported === 0) return `${label}: no results (${selected} selected)`;
+      return `${label} ${passed}/${reported}${selected === reported ? "" : ` (${reported}/${selected} reported)`}`;
+    })
+    .join(", ");
+}

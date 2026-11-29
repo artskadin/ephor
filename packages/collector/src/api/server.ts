@@ -10,6 +10,7 @@ import {
   IncidentListQuerySchema,
   IncidentParamsSchema,
   IncidentReadSchema,
+  IncidentUnreadQuerySchema,
   type Logger,
   MetricsQuerySchema,
   type RemovedAcknowledgementResponse,
@@ -91,6 +92,14 @@ export function createApiServer(options: ApiServerOptions): FastifyInstance {
       return sendError(reply, 400, describeIssues(query.error));
     reply.header("Cache-Control", "no-store");
     return getIncidents(options.deps, query.data);
+  });
+
+  app.get("/api/incidents/unread", async (request, reply) => {
+    const query = IncidentUnreadQuerySchema.safeParse(request.query);
+    if (!query.success)
+      return sendError(reply, 400, describeIssues(query.error));
+    reply.header("Cache-Control", "no-store");
+    return options.deps.storage.unreadIncidents(query.data.queue === "1");
   });
 
   app.get("/api/incidents/:id", async (request, reply) => {

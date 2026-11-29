@@ -1,0 +1,215 @@
+import type { IncidentEvent } from "@ephorate/core";
+import { Box, Text, useInput } from "ink";
+import { type ReactElement, useEffect } from "react";
+import wrapAnsi from "wrap-ansi";
+import type { JournalStore } from "./journal-store";
+import {
+  journalDestination,
+  journalEventText,
+  journalState,
+  journalSubject,
+  journalTime,
+  terminalText,
+} from "./journal-text";
+import { moveOf } from "./watch-keys";
+
+interface JournalProps {
+  journal: JournalStore;
+  snapshot: ReturnType<JournalStore["read"]>;
+  columns: number;
+  rows: number;
+  afterFrame?: (() => Promise<void>) | undefined;
+  colour: boolean;
+  pane: "list" | "detail";
+  focused: boolean;
+  onQuit: () => void;
+}
+
+export function JournalView({
+  journal,
+  snapshot,
+  columns,
+  rows,
+  afterFrame,
+  colour,
+  pane,
+  focused,
+  onQuit,
+}: JournalProps): ReactElement {
+  const { period, node, list } = snapshot;
+  const detail = pane === "detail" ? snapshot.detail : undefined;
+  const draft = pane === "list" ? snapshot.draft : undefined;
+  const { loading, error, readError } = focused ? snapshot : { loading: false };
+  const incident = detail?.data?.incident;
+  const position = detail?.queue
+    ? `Unread ${detail.queue.index + 1} of ${detail.queue.ids.length} · `
+    : "";
+  const heading = incident
+    ? `${position}#${incident.id} · ${journalSubject(incident.subject)} · ${journalState(incident.state)}${incident.unread ? " · unread" : ""}`
+    : detail
+      ? `${position}Incident #${detail.id}`
+      : `Node: ${node ?? "all"} · Period: ${period.label}`;
+  const destination = incident && journalDestination(incident.subject);
+  const footer =
+    draft !== undefined
+      ? "Enter apply · Esc cancel · Ctrl-U clear"
+      : detail
+        ? "←→ incident · ↑↓ events · PgUp/PgDn page · Esc close · r refresh · q quit"
+        : "↑↓ select · PgUp/PgDn page · Enter open · n filter node · p period · r refresh · Tab switch · q quit";
+
+  // Reserve the header, footer and feedback before deciding which events fit.
+  const width = Math.max(columns, 1);
+  const available = Math.max(0, rows - 1);
+  const top = [
+    pane === "detail" ? heading : `Nodes   [Journal]   ${heading}`,
+    ...(draft !== undefined
+      ? [`Node filter: ${terminalText(draft)}_  (empty = all)`]
+      : []),
+    ...(destination ? [destination] : []),
+    ...(error ? [`Journal: ${terminalText(error)}`] : []),
+    ...(readError ? [terminalText(readError)] : []),
+    ...(loading ? ["Loading…"] : []),
+  ].slice(0, available);
+  const help = wrapped(footer, width).slice(
+    0,
+    Math.max(0, available - top.length - 1),
+  );
+  const budget = Math.max(0, available - top.length - help.length);
+
+  const timeline =
+    detail?.data && incident
+      ? eventPage(detail.data.events, detail.offset, budget, (event) =>
+          wrapped(
+            `${journalTime(event.observedAt)}  ${journalEventText(event, incident.subject)}`,
+            width,
+          ),
+        )
+      : undefined;
+  // Depend on the complete event IDs, not on a fetched page or a snapshot object.
+  const visible = timeline?.ids.join(",") ?? "";
+  const incidentId = incident?.id;
+  useEffect(() => {
+    if (incidentId === undefined || visible === "") return;
+    let cancelled = false;
+    // A React commit may wait for Ink's throttled stdout render.
+    void Promise.resolve()
+      .then(async () => {
+        await afterFrame?.();
+        if (!cancelled) journal.saw(incidentId, visible.split(",").map(Number));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [journal, incidentId, visible, afterFrame]);
+
+  useInput(
+    (input, key) => {
+      if (key.ctrl && input === "c") {
+        onQuit();
+        return;
+      }
+      const currentDraft = journal.read().draft;
+      if (currentDraft !== undefined) {
+        if (key.escape) journal.back();
+        else if (key.return) journal.applyFilter();
+        else if (key.backspace || key.delete)
+          journal.editFilter(currentDraft.slice(0, -1));
+        else if (key.ctrl && input === "u") journal.editFilter("");
+        else if (
+          !key.ctrl &&
+          !key.meta &&
+          input &&
+          !/[\p{Cc}\p{Cf}]/u.test(input)
+        ) {
+          journal.editFilter(currentDraft + input);
+        }
+        return;
+      }
+      if (input === "q") onQuit();
+      else if (key.escape) journal.back();
+      else if (input === "r") journal.refresh();
+      else if (detail && key.leftArrow) journal.nextIncident(-1);
+      else if (detail && key.rightArrow) journal.nextIncident(1);
+      else if (!detail && key.return) journal.openSelected();
+      else if (!detail && input === "n") journal.beginFilter();
+      else if (!detail && input === "p") journal.nextPeriod();
+      else {
+        const move = moveOf(input, key);
+        if (move !== undefined)
+          journal.move(move, timeline?.ids.length || budget);
+      }
+    },
+    { isActive: focused },
+  );
+
+  const cards = list?.incidents ?? [];
+  const selected = Math.max(
+    0,
+    cards.findIndex(({ id }) => id === snapshot.selectedId),
+  );
+  const first = Math.max(0, selected - budget + 1);
+  let content: string[] = [];
+  if (draft === undefined && budget > 0) {
+    if (detail) {
+      content = timeline?.lines ?? [];
+      if (detail.data && !content.length && !loading) content = ["No events."];
+    } else if (cards.length > 0) {
+      content = cards.slice(first, first + budget).map((card, index) => {
+        const cursor = first + index === selected ? ">" : " ";
+        const unread = card.unread ? "*" : " ";
+        return `${cursor} ${unread} #${card.id}  ${journalState(card.state)}  ${journalSubject(card.subject)}  ${journalEventText(card.lastEvent, card.subject)}`;
+      });
+    } else if (list && !loading) {
+      content = ["No incidents recorded in this period."];
+    }
+  }
+
+  return (
+    <Box flexDirection="column">
+      {top.map((text, index) => (
+        <Text key={`top-${index}`} wrap="truncate">
+          {text}
+        </Text>
+      ))}
+      {content.map((text, index) => (
+        <Text key={`row-${index}`} wrap="truncate">
+          {text}
+        </Text>
+      ))}
+      {help.map((text, index) => (
+        <Text key={`key-${index}`} wrap="truncate" dimColor={colour}>
+          {text}
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
+function wrapped(text: string, width: number): string[] {
+  return wrapAnsi(text, width, { hard: true, trim: false }).split("\n");
+}
+
+function eventPage(
+  events: readonly IncidentEvent[],
+  offset: number,
+  budget: number,
+  linesFor: (event: IncidentEvent) => readonly string[],
+): { lines: string[]; ids: number[] } {
+  const lines: string[] = [];
+  const ids: number[] = [];
+  if (budget <= 0) return { lines, ids };
+  for (const event of events.slice(offset)) {
+    const rows = linesFor(event);
+    if (lines.length + rows.length > budget) {
+      if (lines.length === 0)
+        lines.push(
+          `Event #${event.id} does not fit. Enlarge the terminal to read it.`,
+        );
+      break;
+    }
+    lines.push(...rows);
+    ids.push(event.id);
+  }
+  return { lines, ids };
+}

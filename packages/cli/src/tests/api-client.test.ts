@@ -2,6 +2,7 @@ import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { ApiClient, ApiError } from "../api-client";
+import { journalCard, journalDetail, journalEvent } from "./journal-data";
 import {
   closed,
   closedPortUrl,
@@ -12,6 +13,82 @@ import {
 } from "./test-server";
 
 const cleanups: (() => Promise<void>)[] = [];
+
+describe("ApiClient journal", () => {
+  it("sends filters, event cursor and the explicit read boundary", async () => {
+    const event = journalEvent(103);
+    const incidentList = {
+      from: 100,
+      to: 200,
+      incidents: [journalCard(42, event)],
+      nextBeforeId: null,
+    };
+    const incidentDetail = journalDetail(42, [event]);
+    const incidentRead = { readThroughEventId: 103, unread: true };
+    const incidentUnread = { count: 2 };
+    const incidentQueue = { count: 2, ids: [42, 40] };
+    const collector = await collectorOf(stateOf(), {
+      incidentList,
+      incidentDetail,
+      incidentRead,
+      incidentUnread,
+      incidentQueue,
+    });
+    cleanups.push(collector.close);
+    const client = new ApiClient({ apiUrl: collector.url, token: TOKEN });
+    await expect(
+      client.incidents({ node: "old-name", from: 100, to: 200, beforeId: 44 }),
+    ).resolves.toEqual(incidentList);
+    await expect(client.incident(42, { afterEventId: 100 })).resolves.toEqual(
+      incidentDetail,
+    );
+    await expect(client.markIncidentRead(42, 103)).resolves.toEqual(
+      incidentRead,
+    );
+    await expect(client.unreadIncidents(false)).resolves.toEqual(
+      incidentUnread,
+    );
+    await expect(client.unreadIncidents(true)).resolves.toEqual(incidentQueue);
+    expect(
+      collector.requests.map(({ method, url, body }) => [method, url, body]),
+    ).toEqual([
+      ["GET", "/api/incidents?node=old-name&from=100&to=200&beforeId=44", ""],
+      ["GET", "/api/incidents/42?afterEventId=100", ""],
+      ["POST", "/api/incidents/42/read", '{"throughEventId":103}'],
+      ["GET", "/api/incidents/unread", ""],
+      ["GET", "/api/incidents/unread?queue=1", ""],
+    ]);
+    expect(
+      collector.requests.every(
+        ({ authorization }) => authorization === `Bearer ${TOKEN}`,
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses an incomplete journal answer before the terminal sees it", async () => {
+    const apiUrl = await serverAnswering(
+      200,
+      '{"incident":{"id":42},"events":[]}',
+    );
+    const client = new ApiClient({ apiUrl, token: TOKEN });
+    await expect(client.incident(42, {})).rejects.toMatchObject({
+      failure: "bad-answer",
+    });
+  });
+
+  it.each([
+    { count: 2 },
+    { count: 5, ids: [42, 40] },
+    { count: 2, ids: [40, 42] },
+    { count: 2, ids: [42, 42] },
+  ])("refuses an invalid unread queue: %j", async (answer) => {
+    const apiUrl = await serverAnswering(200, JSON.stringify(answer));
+    const client = new ApiClient({ apiUrl, token: TOKEN });
+    await expect(client.unreadIncidents(true)).rejects.toMatchObject({
+      failure: "bad-answer",
+    });
+  });
+});
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();

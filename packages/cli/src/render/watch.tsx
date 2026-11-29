@@ -1,15 +1,25 @@
 import type { StateResponse } from "@ephorate/core";
-import { Box, type Key, Text, useInput } from "ink";
-import { type ReactElement, useReducer, useSyncExternalStore } from "react";
+import { Box, Text, useInput } from "ink";
+import {
+  type ReactElement,
+  useEffect,
+  useReducer,
+  useSyncExternalStore,
+} from "react";
 import type { NotifyLevel } from "../notify/transitions";
 import { collectorVersionWarning } from "../remote-version";
 import { clock } from "./clock";
-import type { Scroll, ScrollMove } from "./scroll";
+import type { JournalStore } from "./journal-store";
+import { terminalText } from "./journal-text";
+import { JournalView } from "./journal-view";
+import type { Scroll } from "./scroll";
 import { nodeHeights, StatusTable, wrappedHeight } from "./status-table";
+import { moveOf } from "./watch-keys";
 import type { WatchStore } from "./watch-store";
 
 interface WatchProps {
   store: WatchStore;
+  journal?: JournalStore | undefined;
   apiUrl: string;
   /** The ssh host of a collector elsewhere, named when its ephor differs. */
   remote?: string | undefined;
@@ -21,35 +31,139 @@ interface WatchProps {
   /** The window, read at mount: a resize remounts the view. */
   columns: number;
   rows: number;
+  afterFrame?: (() => Promise<void>) | undefined;
+  focused?: boolean | undefined;
   /** `q` and Ctrl-C: the command owns the screen, so it owns the exit. */
   onQuit: () => void;
 }
 
 const TROUBLE = ["critical", "stale", "warn", "unknown"] as const;
 
-const MOVE_BY_LETTER: Readonly<Record<string, ScrollMove>> = {
-  j: "down",
-  k: "up",
-  g: "top",
-  G: "end",
-};
+export function Watch(props: WatchProps): ReactElement {
+  return props.journal === undefined ? (
+    <NodesWatch {...props} />
+  ) : (
+    <TabbedWatch {...props} journal={props.journal} />
+  );
+}
 
-function moveOf(input: string, key: Key): ScrollMove | undefined {
-  if (key.downArrow) return "down";
-  if (key.upArrow) return "up";
-  if (key.pageDown) return "pageDown";
-  if (key.pageUp) return "pageUp";
-  if (key.home) return "top";
-  if (key.end) return "end";
+function TabbedWatch(
+  props: WatchProps & { journal: JournalStore },
+): ReactElement {
+  const { journal, store } = props;
+  const snapshot = useSyncExternalStore(journal.subscribe, journal.read);
+  const { updatedMs } = useSyncExternalStore(store.subscribe, store.read);
+  useEffect(() => journal.onPoll(updatedMs), [journal, updatedMs]);
+  useInput((input, key) => {
+    const { detail, active } = journal.read();
+    if (detail) return;
+    if (key.tab) journal.toggle();
+    else if (input === "i") journal.openUnread();
+    else if (!active && input === "r") journal.retryReads();
+  });
 
-  return MOVE_BY_LETTER[input];
+  const modal = snapshot.detail !== undefined;
+  const unread = snapshot.unreadCount ?? 0;
+  const notice = unread > 0;
+  const readError = modal ? undefined : snapshot.readError;
+  return (
+    <Box
+      flexDirection="column"
+      height={modal ? Math.max(1, props.rows - 1) : undefined}
+      overflow="hidden"
+    >
+      {snapshot.active ? (
+        <JournalView
+          {...props}
+          journal={journal}
+          snapshot={snapshot}
+          pane="list"
+          focused={!modal}
+        />
+      ) : (
+        <>
+          <Text wrap="truncate">[Nodes] Journal · Tab switch</Text>
+          {notice && (
+            <Text wrap="truncate">
+              {`${unread} unread ${unread === 1 ? "incident" : "incidents"} · i to open · Tab for Journal${
+                !modal && snapshot.loading
+                  ? " · Loading…"
+                  : !modal && snapshot.error
+                    ? ` · ${terminalText(snapshot.error)}`
+                    : ""
+              }`}
+            </Text>
+          )}
+          {readError !== undefined && (
+            <Text wrap="truncate">{`r retry · ${terminalText(readError)}`}</Text>
+          )}
+          <NodesWatch
+            {...props}
+            rows={
+              props.rows - 1 - Number(notice) - Number(readError !== undefined)
+            }
+            focused={!modal}
+          />
+        </>
+      )}
+      {modal && <IncidentOverlay {...props} snapshot={snapshot} />}
+    </Box>
+  );
+}
+
+function IncidentOverlay(
+  props: WatchProps & {
+    journal: JournalStore;
+    snapshot: ReturnType<JournalStore["read"]>;
+  },
+): ReactElement {
+  const left = props.columns >= 50 ? 3 : 0;
+  const top = props.rows >= 12 ? 2 : 1;
+  const width = Math.max(1, props.columns - 2 * left);
+  const height = Math.max(1, props.rows - top - 1);
+  const framed = height >= 8 && width >= 24;
+  const edges = framed ? 2 : 0;
+  // Paint spaces first: the dialog is opaque in --plain too, without ANSI.
+  const backdrop = Array.from({ length: height }, () => " ".repeat(width)).join(
+    "\n",
+  );
+  return (
+    <Box
+      position="absolute"
+      top={top}
+      left={left}
+      width={width}
+      height={height}
+      overflow="hidden"
+    >
+      <Text wrap="truncate">{backdrop}</Text>
+      <Box
+        position="absolute"
+        top={0}
+        left={0}
+        width={width}
+        height={height}
+        borderStyle={framed ? "single" : undefined}
+        flexDirection="column"
+        overflow="hidden"
+      >
+        <JournalView
+          {...props}
+          pane="detail"
+          focused
+          columns={width - edges}
+          rows={height - edges + 1}
+        />
+      </Box>
+    </Box>
+  );
 }
 
 /**
  * The status table over a `WatchStore`, as many nodes as the window holds,
  * with a footer saying which, how fresh, and how to scroll.
  */
-export function Watch(props: WatchProps): ReactElement {
+function NodesWatch(props: WatchProps): ReactElement {
   const { store, apiUrl, scroll, columns } = props;
   const { state, updatedMs, outage, notificationsFailed } =
     useSyncExternalStore(store.subscribe, store.read);
@@ -97,18 +211,21 @@ export function Watch(props: WatchProps): ReactElement {
     .slice(first, first + count)
     .reduce((sum, height) => sum + height, 0);
 
-  useInput((input, key) => {
-    if (input === "q" || (key.ctrl && input === "c")) {
-      props.onQuit();
-      return;
-    }
+  useInput(
+    (input, key) => {
+      if (input === "q" || (key.ctrl && input === "c")) {
+        props.onQuit();
+        return;
+      }
 
-    const move = moveOf(input, key);
-    if (move === undefined) return;
+      const move = moveOf(input, key);
+      if (move === undefined) return;
 
-    scroll.move(move, fleet);
-    redraw();
-  });
+      scroll.move(move, fleet);
+      redraw();
+    },
+    { isActive: props.focused ?? true },
+  );
 
   // Wrapped by ink, so its height is known and the frame is erased whole.
   return (

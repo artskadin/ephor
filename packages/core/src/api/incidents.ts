@@ -51,12 +51,22 @@ export const IncidentReadSchema = z
   })
   .strict();
 
+export const IncidentUnreadQuerySchema = z
+  .object({ queue: z.literal("1").optional() })
+  .strict();
+
 export type IncidentListQuery = z.infer<typeof IncidentListQuerySchema>;
 export type IncidentEventsQuery = z.infer<typeof IncidentEventsQuerySchema>;
 
-interface IncidentReadState {
+export interface IncidentReadState {
   readThroughEventId: number | null;
   unread: boolean;
+}
+
+export interface IncidentUnreadResponse {
+  count: number;
+  /** Present only for a queue request. Ordered by opening id, newest first. */
+  ids?: number[] | undefined;
 }
 
 interface IncidentCard extends IncidentReadState {

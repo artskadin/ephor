@@ -9,6 +9,7 @@ import {
   type IncidentMonitor,
   type IncidentReadResult,
   type IncidentSummary,
+  type IncidentUnreadResponse,
   isMetricStatus,
   type JournalBatch,
   type Logger,
@@ -17,7 +18,12 @@ import {
   type Storage,
 } from "@ephorate/core";
 import { stopUnmonitoredIncidents, writeJournal } from "./journal";
-import { getIncident, listIncidents, markIncidentRead } from "./journal-reader";
+import {
+  getIncident,
+  listIncidents,
+  markIncidentRead,
+  unreadIncidents,
+} from "./journal-reader";
 import { applyMigrations, MIGRATIONS, SILENT_LOGGER } from "./migrations";
 
 interface AcknowledgementRow {
@@ -111,6 +117,10 @@ export class SqliteStorage implements Storage {
 
   async listIncidents(filter: IncidentListFilter): Promise<IncidentSummary[]> {
     return listIncidents(this.database, filter);
+  }
+
+  async unreadIncidents(withQueue: boolean): Promise<IncidentUnreadResponse> {
+    return unreadIncidents(this.database, withQueue);
   }
 
   async getIncident(

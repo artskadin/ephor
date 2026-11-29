@@ -339,8 +339,10 @@ program
         );
       }
 
+      const source = collectorClient();
       await runWatch({
-        source: collectorClient(),
+        source,
+        journalSource: source,
         intervalMs: intervalFrom(options.interval) * 1000,
         colour: colourEnabled({
           plain: options.plain ?? false,

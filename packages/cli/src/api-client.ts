@@ -5,6 +5,12 @@ import {
   CHECK_MAX_WAIT_SECONDS,
   type CheckRequest,
   type CheckResponse,
+  type IncidentDetailResponse,
+  type IncidentEventsQuery,
+  type IncidentListQuery,
+  type IncidentListResponse,
+  type IncidentReadState,
+  type IncidentUnreadResponse,
   type RemovedAcknowledgementResponse,
   type StateResponse,
 } from "@ephorate/core";
@@ -72,6 +78,56 @@ export class ApiClient {
     }
 
     return answer;
+  }
+
+  async incidents(query: IncidentListQuery): Promise<IncidentListResponse> {
+    const { JournalListSchema } = await import("./journal-response");
+    const route = "/api/incidents";
+    const answer = await this.request("GET", withQuery(route, query));
+    if (!JournalListSchema.safeParse(answer).success) {
+      throw this.badAnswer(route, "is not an incident list");
+    }
+    return answer as IncidentListResponse;
+  }
+
+  async unreadIncidents(withQueue: boolean): Promise<IncidentUnreadResponse> {
+    const { JournalUnreadSchema } = await import("./journal-response");
+    const route = "/api/incidents/unread";
+    const answer = await this.request(
+      "GET",
+      withQueue ? `${route}?queue=1` : route,
+    );
+    const parsed = JournalUnreadSchema.safeParse(answer);
+    if (!parsed.success || withQueue !== (parsed.data.ids !== undefined)) {
+      throw this.badAnswer(route, "is not an unread incident summary");
+    }
+    return parsed.data;
+  }
+
+  async incident(
+    id: number,
+    query: IncidentEventsQuery,
+  ): Promise<IncidentDetailResponse> {
+    const { JournalDetailSchema } = await import("./journal-response");
+    const route = `/api/incidents/${id}`;
+    const answer = await this.request("GET", withQuery(route, query));
+    if (!JournalDetailSchema.safeParse(answer).success) {
+      throw this.badAnswer(route, "is not an incident with events");
+    }
+    return answer as IncidentDetailResponse;
+  }
+
+  async markIncidentRead(
+    id: number,
+    throughEventId: number,
+  ): Promise<IncidentReadState> {
+    const { JournalReadStateSchema } = await import("./journal-response");
+    const route = `/api/incidents/${id}/read`;
+    const answer = await this.request("POST", route, { throughEventId });
+    if (!JournalReadStateSchema.safeParse(answer).success) {
+      throw this.badAnswer(route, "is not a read cursor");
+    }
+    return answer as IncidentReadState;
   }
 
   /** Blocks while the daemon waits for the run, up to its 240 s cap. */
@@ -302,6 +358,17 @@ export function isCheckResponse(value: unknown): value is CheckResponse {
 // A name is the operator's text: `a/b` or `?` must not reshape the route.
 function acknowledgementPath(node: string): string {
   return `/api/nodes/${encodeURIComponent(node)}/ack`;
+}
+
+function withQuery(
+  path: string,
+  query: IncidentListQuery | IncidentEventsQuery,
+): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined) params.set(key, String(value));
+  }
+  return params.size === 0 ? path : `${path}?${params}`;
 }
 
 function acknowledgementIn(answer: unknown): unknown {

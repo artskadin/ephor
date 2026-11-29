@@ -3,6 +3,10 @@ import type { AddressInfo } from "node:net";
 import type {
   AcknowledgementResponse,
   CheckResponse,
+  IncidentDetailResponse,
+  IncidentListResponse,
+  IncidentReadState,
+  IncidentUnreadResponse,
   RemovedAcknowledgementResponse,
   StateResponse,
 } from "@ephorate/core";
@@ -24,6 +28,11 @@ interface CollectorBehaviour {
   unacknowledge?: RemovedAcknowledgementResponse | Refusal | undefined;
   /** Answers to `/api/state` in order, the given state once they run out. */
   statesInOrder?: StateResponse[] | undefined;
+  incidentList?: IncidentListResponse | undefined;
+  incidentDetail?: IncidentDetailResponse | undefined;
+  incidentRead?: IncidentReadState | undefined;
+  incidentUnread?: IncidentUnreadResponse | undefined;
+  incidentQueue?: IncidentUnreadResponse | undefined;
 }
 
 /** A recorded request, its body read in full. */
@@ -111,6 +120,22 @@ function answerTo(
     if (request.method === "PUT") return behaviour.acknowledge;
     if (request.method === "DELETE") return behaviour.unacknowledge;
   }
+
+  const path = request.url?.split("?")[0];
+  if (request.method === "GET" && path === "/api/incidents/unread") {
+    return request.url?.endsWith("?queue=1")
+      ? behaviour.incidentQueue
+      : behaviour.incidentUnread;
+  }
+  if (request.method === "GET" && path === "/api/incidents")
+    return behaviour.incidentList;
+  if (request.method === "GET" && /^\/api\/incidents\/\d+$/.test(path ?? ""))
+    return behaviour.incidentDetail;
+  if (
+    request.method === "POST" &&
+    /^\/api\/incidents\/\d+\/read$/.test(path ?? "")
+  )
+    return behaviour.incidentRead;
 
   return undefined;
 }
