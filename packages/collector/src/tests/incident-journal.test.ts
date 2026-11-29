@@ -72,7 +72,7 @@ describe("collector incident journal", () => {
   });
 
   async function closeCollector() {
-    collector?.stop();
+    await collector?.stop();
     collector = undefined;
     await storage?.close();
     storage = undefined;
@@ -197,7 +197,7 @@ describe("collector incident journal", () => {
     collector = new Collector({ config, registry, storage, logger: LOGGER });
     await collector.start();
     // Schedule nothing in the background; exercise the same pipeline with forced tasks.
-    collector.stop();
+    await collector.stop();
   }
 
   async function measure(probe?: string) {
@@ -222,6 +222,35 @@ describe("collector incident journal", () => {
       .all(incident.id) as unknown as EventRow[];
   }
 
+  it("keeps an open incident unchanged when a restart records a collector gap", async () => {
+    await start();
+    ruPassed = 0;
+    await measure("reachability");
+    const [open] = incidents("network");
+    expect(open?.state).toBe("open");
+    const timeline = events(open);
+    await closeCollector();
+
+    await start();
+    const row = reader
+      .prepare(`
+      SELECT incident_id, observed_at, evidence_json
+      FROM journal_events WHERE event_kind = 'coverage_gap'
+    `)
+      .get();
+    expect(row).toMatchObject({
+      incident_id: null,
+      observed_at: now,
+      evidence_json: JSON.stringify({
+        fromMs: startTime * 1000,
+        toMs: now * 1000,
+        reason: "restart",
+      }),
+    });
+    expect(incidents("network")).toEqual([open]);
+    expect(events(open)).toEqual(timeline);
+  });
+
   it("does not reconcile incidents when a second serve cannot bind its API", async () => {
     await start();
     ruPassed = 0;
@@ -229,6 +258,12 @@ describe("collector incident journal", () => {
     const [open] = incidents("network");
     expect(open?.state).toBe("open");
     const timeline = events(open);
+    const checkpoint = () =>
+      reader.prepare("SELECT last_tick_ms FROM collector_coverage").get();
+    const previousCheckpoint = checkpoint();
+    expect(previousCheckpoint).toMatchObject({
+      last_tick_ms: startTime * 1000,
+    });
     const occupied = createServer();
     await new Promise<void>((resolve, reject) => {
       occupied.once("error", reject);
@@ -263,6 +298,14 @@ describe("collector incident journal", () => {
       ).rejects.toMatchObject({ code: "EADDRINUSE" });
       expect(incidents("network")).toEqual([open]);
       expect(events(open)).toEqual(timeline);
+      expect(checkpoint()).toEqual(previousCheckpoint);
+      expect(
+        reader
+          .prepare(
+            "SELECT id FROM journal_events WHERE event_kind = 'coverage_gap'",
+          )
+          .all(),
+      ).toEqual([]);
     } finally {
       await new Promise<void>((resolve, reject) =>
         occupied.close((error) => (error ? reject(error) : resolve())),

@@ -388,7 +388,7 @@ describe("endpoint history in the collector", () => {
         ],
       });
     } finally {
-      collector.stop();
+      await collector.stop();
       await storage.close();
     }
   });
@@ -456,7 +456,7 @@ describe("endpoint history in the collector", () => {
       expect(failedRun).toHaveLength(3);
     } finally {
       clock.mockRestore();
-      collector.stop();
+      await collector.stop();
       await storage.close();
     }
   });

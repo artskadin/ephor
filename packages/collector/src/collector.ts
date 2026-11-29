@@ -20,6 +20,7 @@ import {
 import { createExecutor } from "./execution/create-executor";
 import { SshGates } from "./execution/ssh-gates";
 import { inspectSshOptions } from "./execution/ssh-route";
+import { CoverageJournal } from "./journal/coverage-journal";
 import { incidentMonitors, incidentObservations } from "./journal/observations";
 import { Pruner } from "./maintenance/pruner";
 import type { ProbeRegistry } from "./probes/registry";
@@ -50,6 +51,7 @@ export class Collector {
   /** Shared by every ssh probe: the limits are ssh's. */
   private readonly sshGates: SshGates;
   private readonly wakeWatch: WakeWatch;
+  private readonly coverageJournal: CoverageJournal;
 
   constructor(private readonly options: CollectorOptions) {
     this.resolvedNodes = resolveConfig(
@@ -88,8 +90,10 @@ export class Collector {
       logger: options.logger.child({ component: "pruner" }),
     });
 
+    this.coverageJournal = new CoverageJournal(options.storage, options.logger);
     this.wakeWatch = new WakeWatch({
       clock: systemClock,
+      onTick: (atMs, gapFromMs) => this.coverageJournal.tick(atMs, gapFromMs),
       onWake: (gapMs) =>
         options.logger.info("collector resumed after a gap", {
           gapSeconds: Math.round(gapMs / 1000),
@@ -105,15 +109,17 @@ export class Collector {
       Math.floor(Date.now() / 1000),
     );
 
+    await this.coverageJournal.start(systemClock.now());
     this.wakeWatch.start();
     this.scheduler.start();
     this.pruner.start();
   }
 
-  stop(): void {
+  stop(): Promise<void> {
     this.scheduler.stop();
     this.pruner.stop();
     this.wakeWatch.stop();
+    return this.coverageJournal.stop();
   }
 
   /** The budget is computed here, where the queues are, for both callers. */

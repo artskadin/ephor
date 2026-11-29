@@ -4,9 +4,9 @@
 or not. A `check` through `serve` goes through the same writer. A standalone
 `check` uses an in-memory database and has no durable journal.
 The [journal API](incident-journal-api.md) reads incidents and updates
-the read cursor. [`watch` has a Journal tab](watch-journal.md). There is
-no collector checkpoint for gaps across sleep and process restarts yet.
-Provider errors are recorded
+the read cursor. [`watch` has a Journal tab](watch-journal.md).
+Collector-wide gaps are recorded in SQLite but not exposed in the API
+or `watch` yet. Provider errors are recorded
 as measurement failures for the affected checks; grouping explicitly
 shared provider failures is separate.
 
@@ -51,6 +51,33 @@ startup must bind its listener before reconciling old episodes. Requests
 with a valid token receive `503` until reconciliation and collector startup
 finish. An unchanged check keeps its open episode across restarts. The
 journal does not replay old metrics.
+
+## Collector-wide gaps
+
+The collector normally gets a timer tick once a second. When two
+consecutive ticks are more than five seconds apart, it records the
+interval as a `coverage_gap`. This records a gap in the collector's
+activity, not the reason for it: system sleep, a blocked process, or a
+wall-clock jump forward can look the same.
+
+Migration 6 adds `collector_coverage`, with one checkpoint per database
+(one collector should own a database). The collector saves its latest
+tick about every 30 seconds, and also at startup, on a gap, and
+on orderly shutdown. At startup, a gap is recorded only if the last
+saved tick is more than 35 seconds old. That threshold allows for the
+checkpoint interval and normal tick delays; short interruptions may
+go unrecorded. The saved tick is the last known point, not an exact
+stop time. A new database or an upgrade with no saved checkpoint
+does not infer a gap from old measurements.
+
+A gap is a `journal_events` row with no incident ID. Its evidence
+has `fromMs` and `toMs` (Unix milliseconds) and a `reason`: `tick_gap`
+within a running process, or `restart` when detected on startup.
+`observed_at` is the ending time in Unix seconds. The event and the
+new checkpoint commit together. A failed write is logged and can be
+retried while the process is still running. A gap itself does not
+change any incident, mark an event read, or establish an outage or
+a recovery.
 
 ## Storage
 

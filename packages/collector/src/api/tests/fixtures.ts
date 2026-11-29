@@ -53,6 +53,7 @@ export function storageOf(points: readonly MetricPoint[]): Storage & {
     latestCalls,
     migrate: async () => {},
     reconcileIncidents: async () => {},
+    checkpointCoverage: async () => {},
     listIncidents: async () => [],
     unreadIncidents: async () => ({ count: 0 }),
     getIncident: async () => undefined,

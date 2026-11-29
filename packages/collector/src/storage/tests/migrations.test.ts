@@ -198,6 +198,25 @@ describe("applyMigrations", () => {
     expect(database.prepare("SELECT * FROM journal_events").all()).toEqual([]);
   });
 
+  it("adds a checkpoint without using pre-upgrade observations as coverage evidence", () => {
+    applyMigrations(database, MIGRATIONS.slice(0, 5));
+    database.exec(`
+      INSERT INTO metrics_latest (ts, node, metric, value)
+      VALUES (100, 'gateway', 'system.disk_percent', 96);
+    `);
+
+    applyMigrations(database, MIGRATIONS);
+
+    expect(appliedVersions()).toContain(6);
+    expect(database.prepare("SELECT * FROM collector_coverage").all()).toEqual(
+      [],
+    );
+    expect(database.prepare("SELECT * FROM journal_events").all()).toEqual([]);
+    expect(database.prepare("SELECT ts FROM metrics_latest").get()?.ts).toBe(
+      100,
+    );
+  });
+
   describe("a failing migration", () => {
     const failing: readonly Migration[] = [
       {

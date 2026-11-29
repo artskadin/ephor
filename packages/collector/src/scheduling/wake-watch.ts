@@ -1,13 +1,13 @@
 import type { Clock } from "./clock";
 
-// A tick is due every second; a longer silence means the process was not
-// running: a laptop asleep, a stopped process, a blocked event loop.
+// A missing tick alone cannot distinguish a pause from a wall-clock jump.
 const TICK_MS = 1000;
-const GAP_MS = 5000;
+export const WAKE_GAP_MS = 5000;
 
 interface WakeWatchOptions {
   clock: Clock;
   onWake?: ((gapMs: number) => void) | undefined;
+  onTick?: ((nowMs: number, gapFromMs?: number) => void) | undefined;
 }
 
 /** When the collector last came back: its start, or a wake after a gap. */
@@ -36,13 +36,16 @@ export class WakeWatch {
 
   tick(): void {
     const now = this.options.clock.now();
-    const gapMs = now - this.lastTickMs;
+    const previous = this.lastTickMs;
+    const gapMs = now - previous;
+    const gapFromMs = gapMs > WAKE_GAP_MS ? previous : undefined;
     this.lastTickMs = now;
 
-    if (gapMs > GAP_MS) {
+    if (gapFromMs !== undefined) {
       this.awakeSinceMs = now;
       this.options.onWake?.(gapMs);
     }
+    this.options.onTick?.(now, gapFromMs);
   }
 
   /** Epoch milliseconds. */

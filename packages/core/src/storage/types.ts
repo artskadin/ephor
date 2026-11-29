@@ -29,6 +29,15 @@ export interface IncidentEventsFilter {
   limit: number;
 }
 
+export interface CoverageGap {
+  fromMs: number;
+  toMs: number;
+}
+
+export type CoverageCheckpoint =
+  | { kind: "startup"; atMs: number; gapAfterMs: number }
+  | { kind: "running"; atMs: number; gaps: readonly CoverageGap[] };
+
 /** A node's problem, known and owned: notifications keep quiet about it. */
 export interface Acknowledgement {
   node: string;
@@ -49,6 +58,7 @@ export interface Acknowledgement {
 export interface Storage {
   migrate(): Promise<void>;
   write(points: readonly MetricPoint[], journal?: JournalBatch): Promise<void>;
+  checkpointCoverage(checkpoint: CoverageCheckpoint): Promise<void>;
   reconcileIncidents(
     monitors: readonly IncidentMonitor[],
     observedAt: number,

@@ -18,7 +18,9 @@ SSH management access and public reachability are separate signals.
   `watch` is closed. A failed measurement is not a measured outage.
   The [SQLite writer](docs/incident-journal.md) records episodes; the
   [API](docs/incident-journal-api.md) and [`watch` Journal tab](docs/watch-journal.md)
-  read them. Collector-wide gaps are a separate follow-up.
+  read them. [Collector-wide gaps](docs/incident-journal.md#collector-wide-gaps)
+  are stored in SQLite; exposing them through the API and `watch` is
+  a separate follow-up.
 - Active `speed` is desirable, but its value, accuracy and traffic cost
   need a separate assessment before choosing a release. `requestFrom`
   and `config explain` are proposals, not supported features.

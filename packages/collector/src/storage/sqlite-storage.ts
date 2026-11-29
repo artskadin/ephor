@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   type Acknowledgement,
+  type CoverageCheckpoint,
   type IncidentDetailResponse,
   type IncidentEventsFilter,
   type IncidentListFilter,
@@ -17,6 +18,7 @@ import {
   type QueryFilter,
   type Storage,
 } from "@ephorate/core";
+import { writeCoverage } from "./coverage";
 import { stopUnmonitoredIncidents, writeJournal } from "./journal";
 import {
   getIncident,
@@ -104,6 +106,12 @@ export class SqliteStorage implements Storage {
       }
       if (journal !== undefined) writeJournal(this.database, journal);
     });
+  }
+
+  async checkpointCoverage(checkpoint: CoverageCheckpoint): Promise<void> {
+    this.transaction("BEGIN IMMEDIATE", () =>
+      writeCoverage(this.database, checkpoint),
+    );
   }
 
   async reconcileIncidents(

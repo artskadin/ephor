@@ -59,7 +59,7 @@ export async function serve(options: ServeOptions): Promise<Daemon> {
   const stop = (): Promise<void> => {
     stopped ??= (async () => {
       stopping.abort();
-      collector.stop();
+      await collector.stop();
 
       // Before the storage, or a request in flight reads a closed database.
       if (api) await api.close();

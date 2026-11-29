@@ -23,6 +23,7 @@ function loggerInto(lines: string[]): Logger {
 
 /** Records what prune() was called with, fails once on demand. */
 class FakeStorage implements Storage {
+  async checkpointCoverage() {}
   readonly pruneCalls: number[] = [];
   removedPerCall = 5;
   failNext = false;

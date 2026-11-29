@@ -126,6 +126,8 @@ export {
 } from "./state/node-state";
 export type {
   Acknowledgement,
+  CoverageCheckpoint,
+  CoverageGap,
   IncidentEventsFilter,
   IncidentListFilter,
   QueryFilter,

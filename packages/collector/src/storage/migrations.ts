@@ -169,6 +169,18 @@ export const MIGRATIONS: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 6,
+    name: "collector-coverage",
+    apply(database) {
+      database.exec(`
+        CREATE TABLE collector_coverage (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+          last_tick_ms INTEGER NOT NULL
+        ) STRICT;
+      `);
+    },
+  },
 ];
 
 /** An explicit level never parses `EPHOR_LOG_LEVEL`; safe at import. */
