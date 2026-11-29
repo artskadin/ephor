@@ -1,3 +1,4 @@
+import type { CoverageGap, RecordedCoverageGap } from "../api/coverage-gaps";
 import type {
   IncidentDetailResponse,
   IncidentReadResult,
@@ -29,9 +30,9 @@ export interface IncidentEventsFilter {
   limit: number;
 }
 
-export interface CoverageGap {
-  fromMs: number;
-  toMs: number;
+export interface CoverageGapListFilter extends CoverageGap {
+  beforeId?: number | undefined;
+  limit: number;
 }
 
 export type CoverageCheckpoint =
@@ -59,6 +60,10 @@ export interface Storage {
   migrate(): Promise<void>;
   write(points: readonly MetricPoint[], journal?: JournalBatch): Promise<void>;
   checkpointCoverage(checkpoint: CoverageCheckpoint): Promise<void>;
+  /** Ordered by journal event id descending. `limit` is the fetch limit. */
+  listCoverageGaps(
+    filter: CoverageGapListFilter,
+  ): Promise<RecordedCoverageGap[]>;
   reconcileIncidents(
     monitors: readonly IncidentMonitor[],
     observedAt: number,

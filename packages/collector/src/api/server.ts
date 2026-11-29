@@ -4,6 +4,7 @@ import {
   AcknowledgeRequestSchema,
   type ApiSettings,
   CheckRequestSchema,
+  CoverageGapListQuerySchema,
   describeIssues,
   type ErrorResponse,
   IncidentEventsQuerySchema,
@@ -19,6 +20,7 @@ import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import {
   type ApiDeps,
   deleteAcknowledgement,
+  getCoverageGaps,
   getHealth,
   getIncident,
   getIncidents,
@@ -92,6 +94,15 @@ export function createApiServer(options: ApiServerOptions): FastifyInstance {
       return sendError(reply, 400, describeIssues(query.error));
     reply.header("Cache-Control", "no-store");
     return getIncidents(options.deps, query.data);
+  });
+
+  app.get("/api/coverage-gaps", async (request, reply) => {
+    const query = CoverageGapListQuerySchema.safeParse(request.query);
+    if (!query.success)
+      return sendError(reply, 400, describeIssues(query.error));
+    const page = await getCoverageGaps(options.deps, query.data);
+    reply.header("Cache-Control", "no-store");
+    return page;
   });
 
   app.get("/api/incidents/unread", async (request, reply) => {

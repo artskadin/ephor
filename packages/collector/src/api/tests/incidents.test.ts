@@ -90,6 +90,30 @@ describe("incident API with SQLite", () => {
       payload: { throughEventId },
     });
 
+  it("keeps standalone gaps out of incident history and read cursors", async () => {
+    await write("gateway", NOW - 30);
+    await storage.checkpointCoverage({
+      kind: "running",
+      atMs: NOW * 1000,
+      gaps: [{ fromMs: (NOW - 10) * 1000, toMs: NOW * 1000 }],
+    });
+
+    const gaps = (await get("/api/coverage-gaps")).json();
+    expect(gaps.gaps).toEqual([expect.objectContaining({ id: 2 })]);
+    const list = (await get("/api/incidents")).json();
+    expect(list.incidents).toEqual([
+      expect.objectContaining({ id: 1, lastEventId: 1 }),
+    ]);
+    expect((await get("/api/incidents/1")).json().events).toEqual([
+      expect.objectContaining({ id: 1, kind: "opened" }),
+    ]);
+    expect((await mark(1, 2)).statusCode).toBe(400);
+    expect((await get("/api/incidents/unread?queue=1")).json()).toEqual({
+      count: 1,
+      ids: [1],
+    });
+  });
+
   it.each([
     { method: "GET", url: "/api/incidents?from=bad" },
     { method: "GET", url: "/api/incidents/bad" },

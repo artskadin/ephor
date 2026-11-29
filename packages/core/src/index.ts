@@ -12,9 +12,14 @@ export {
   selectProbeNames,
 } from "./api/check-request";
 export {
-  INCIDENT_DEFAULT_WINDOW_SECONDS,
+  type CoverageGap,
+  type CoverageGapListQuery,
+  CoverageGapListQuerySchema,
+  type CoverageGapListResponse,
+  type RecordedCoverageGap,
+} from "./api/coverage-gaps";
+export {
   INCIDENT_EVENTS_DEFAULT_LIMIT,
-  INCIDENT_LIST_DEFAULT_LIMIT,
   type IncidentDetailResponse,
   type IncidentEvent,
   type IncidentEventsQuery,
@@ -30,6 +35,10 @@ export {
   IncidentUnreadQuerySchema,
   type IncidentUnreadResponse,
 } from "./api/incidents";
+export {
+  JOURNAL_DEFAULT_WINDOW_SECONDS,
+  JOURNAL_LIST_DEFAULT_LIMIT,
+} from "./api/journal-list-query";
 export {
   METRICS_QUERY_DEFAULT_LIMIT,
   METRICS_QUERY_DEFAULT_WINDOW_SECONDS,
@@ -127,7 +136,7 @@ export {
 export type {
   Acknowledgement,
   CoverageCheckpoint,
-  CoverageGap,
+  CoverageGapListFilter,
   IncidentEventsFilter,
   IncidentListFilter,
   QueryFilter,

@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   type Acknowledgement,
   type CoverageCheckpoint,
+  type CoverageGapListFilter,
   type IncidentDetailResponse,
   type IncidentEventsFilter,
   type IncidentListFilter,
@@ -16,9 +17,10 @@ import {
   type Logger,
   type MetricPoint,
   type QueryFilter,
+  type RecordedCoverageGap,
   type Storage,
 } from "@ephorate/core";
-import { writeCoverage } from "./coverage";
+import { listCoverageGaps, writeCoverage } from "./coverage";
 import { stopUnmonitoredIncidents, writeJournal } from "./journal";
 import {
   getIncident,
@@ -112,6 +114,12 @@ export class SqliteStorage implements Storage {
     this.transaction("BEGIN IMMEDIATE", () =>
       writeCoverage(this.database, checkpoint),
     );
+  }
+
+  async listCoverageGaps(
+    filter: CoverageGapListFilter,
+  ): Promise<RecordedCoverageGap[]> {
+    return listCoverageGaps(this.database, filter);
   }
 
   async reconcileIncidents(

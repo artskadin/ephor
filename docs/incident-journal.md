@@ -5,8 +5,9 @@ or not. A `check` through `serve` goes through the same writer. A standalone
 `check` uses an in-memory database and has no durable journal.
 The [journal API](incident-journal-api.md) reads incidents and updates
 the read cursor. [`watch` has a Journal tab](watch-journal.md).
-Collector-wide gaps are recorded in SQLite but not exposed in the API
-or `watch` yet. Provider errors are recorded
+Collector-wide gaps are recorded in SQLite and available
+[through the API](incident-journal-api.md#get-apicoverage-gaps-collector-wide-observation-gaps),
+but not in `watch` yet. Provider errors are recorded
 as measurement failures for the affected checks; grouping explicitly
 shared provider failures is separate.
 

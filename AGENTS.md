@@ -19,8 +19,8 @@ SSH management access and public reachability are separate signals.
   The [SQLite writer](docs/incident-journal.md) records episodes; the
   [API](docs/incident-journal-api.md) and [`watch` Journal tab](docs/watch-journal.md)
   read them. [Collector-wide gaps](docs/incident-journal.md#collector-wide-gaps)
-  are stored in SQLite; exposing them through the API and `watch` is
-  a separate follow-up.
+  are stored in SQLite and exposed through the API. Showing them in
+  `watch` is a separate follow-up.
 - Active `speed` is desirable, but its value, accuracy and traffic cost
   need a separate assessment before choosing a release. `requestFrom`
   and `config explain` are proposals, not supported features.

@@ -1,4 +1,4 @@
-# Incident journal API
+# Journal API
 
 These routes use the collector's existing bearer token. They work against
 the recorded journal; they do not trigger probes. For example:
@@ -202,6 +202,49 @@ In contrast to the detail's pagination cursor, this ID proves which
 events the caller intends to mark read. This operation is safe to retry
 and is unrelated to `ack` notification suppression.
 
+## `GET /api/coverage-gaps`: collector-wide observation gaps
+
+This read-only route lists [recorded gaps](incident-journal.md#collector-wide-gaps)
+separately from incidents. It uses the same bearer token and list
+defaults as `/api/incidents`:
+
+| Query parameter | Meaning |
+| --- | --- |
+| `from`, `to` | Unix seconds, interval `[from, to)`. Default `to` is the current collector second plus one; default `from` is a day before `to`, clamped at zero. |
+| `limit` | `1`–`200`, default `50`. |
+| `beforeId` | Optional cursor: return only gaps with a smaller journal event ID. |
+
+A gap intersects the query if it starts before `to` and ends strictly
+after `from`. A gap that ends exactly at `from`, or starts exactly at
+`to`, does not intersect it. Crossing a boundary can make the same gap
+appear in both neighboring windows. The response preserves the original
+millisecond bounds even when part of a gap is outside the window.
+
+Example response to `GET /api/coverage-gaps?from=100&to=200`:
+
+```json
+{
+  "gaps": [
+    { "id": 42, "fromMs": 90500, "toMs": 120125, "reason": "tick_gap" }
+  ],
+  "from": 100,
+  "to": 200,
+  "nextBeforeId": null
+}
+```
+
+`reason` is `tick_gap` for an interval detected between live ticks, or
+`restart` for one inferred at startup from the previous checkpoint.
+Neither says what caused the gap or whether any node was reachable.
+An empty result means no gaps were recorded in the window, not proof
+of continuous coverage.
+
+Gaps are ordered by descending journal event ID, not by wall-clock
+time. For the next page, reuse the returned `from` and `to` with
+`beforeId=nextBeforeId`. `null` means there is no next page at the time
+of the read. The route does not accept `node`; gaps are not part of
+incident history, the unread count, or incident read cursors.
+
 ## Errors and limits
 
 | Status | Case |
@@ -216,6 +259,6 @@ An error uses the existing `{"error":"..."}` shape. URL numbers are whole
 decimal numbers; no empty strings, exponent notation or repeated scalar
 parameters. IDs in the JSON body are numbers rather than strings. Unsafe
 integers beyond JavaScript's exact range are rejected. The GET responses
-use `Cache-Control: no-store` because incident state and read cursors
-change. The [`watch` Journal tab](watch-journal.md) uses these routes.
-There is no collector-wide coverage gap API yet.
+use `Cache-Control: no-store` because the journal can change. The
+[`watch` Journal tab](watch-journal.md) uses the incident routes; it does
+not display collector-wide gaps yet.

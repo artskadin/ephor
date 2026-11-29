@@ -5,36 +5,17 @@ import type {
   IncidentSubject,
   ObservationStopReason,
 } from "../journal/incidents";
+import {
+  JournalListQuerySchema,
+  PageSize,
+  PositiveId,
+} from "./journal-list-query";
 
-export const INCIDENT_DEFAULT_WINDOW_SECONDS = 86_400;
-export const INCIDENT_LIST_DEFAULT_LIMIT = 50;
 export const INCIDENT_EVENTS_DEFAULT_LIMIT = 100;
-const MAX_PAGE_SIZE = 200;
 
-const WholeNumber = z
-  .string()
-  .regex(/^\d+$/, "expected a whole number")
-  .transform(Number)
-  .pipe(z.int().nonnegative());
-const PositiveId = WholeNumber.pipe(z.int().positive());
-const PageSize = WholeNumber.pipe(z.int().min(1).max(MAX_PAGE_SIZE));
-
-export const IncidentListQuerySchema = z
-  .object({
-    node: z
-      .string()
-      .regex(NODE_NAME_FORM, "letters, digits, - and _")
-      .optional(),
-    from: WholeNumber.optional(),
-    to: WholeNumber.optional(),
-    beforeId: PositiveId.optional(),
-    limit: PageSize.optional(),
-  })
-  .strict()
-  .refine(
-    ({ from, to }) => from === undefined || to === undefined || from < to,
-    { message: "from must be earlier than to", path: ["from"] },
-  );
+export const IncidentListQuerySchema = JournalListQuerySchema.safeExtend({
+  node: z.string().regex(NODE_NAME_FORM, "letters, digits, - and _").optional(),
+});
 
 export const IncidentParamsSchema = z.object({ id: PositiveId }).strict();
 

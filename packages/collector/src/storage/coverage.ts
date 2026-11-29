@@ -1,5 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { CoverageCheckpoint } from "@ephorate/core";
+import type {
+  CoverageCheckpoint,
+  CoverageGapListFilter,
+  RecordedCoverageGap,
+} from "@ephorate/core";
 
 /** The caller commits the gaps and the new checkpoint in one transaction. */
 export function writeCoverage(
@@ -10,7 +14,7 @@ export function writeCoverage(
   const insertGap = (
     fromMs: number,
     toMs: number,
-    reason: "restart" | "tick_gap",
+    reason: RecordedCoverageGap["reason"],
   ) => {
     database
       .prepare(`
@@ -39,4 +43,32 @@ export function writeCoverage(
       ON CONFLICT (singleton) DO UPDATE SET last_tick_ms = excluded.last_tick_ms
     `)
     .run(atMs);
+}
+
+export function listCoverageGaps(
+  database: DatabaseSync,
+  { fromMs, toMs, beforeId, limit }: CoverageGapListFilter,
+): RecordedCoverageGap[] {
+  // The NULL incident id uses journal_events_by_incident without scanning
+  // the node event timelines. Compare milliseconds, not observed_at.
+  return database
+    .prepare(`
+      SELECT id,
+             json_extract(evidence_json, '$.fromMs') AS fromMs,
+             json_extract(evidence_json, '$.toMs') AS toMs,
+             json_extract(evidence_json, '$.reason') AS reason
+      FROM journal_events
+      WHERE incident_id IS NULL AND event_kind = 'coverage_gap'
+        AND json_extract(evidence_json, '$.fromMs') < ?
+        AND json_extract(evidence_json, '$.toMs') > ?
+        ${beforeId === undefined ? "" : "AND id < ?"}
+      ORDER BY id DESC
+      LIMIT ?
+    `)
+    .all(
+      toMs,
+      fromMs,
+      ...(beforeId === undefined ? [] : [beforeId]),
+      limit,
+    ) as unknown as RecordedCoverageGap[];
 }

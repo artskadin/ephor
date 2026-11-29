@@ -5,14 +5,16 @@ import {
   CHECK_MAX_WAIT_SECONDS,
   type CheckRequest,
   type CheckResponse,
+  type CoverageGapListQuery,
+  type CoverageGapListResponse,
   type HealthResponse,
-  INCIDENT_DEFAULT_WINDOW_SECONDS,
   INCIDENT_EVENTS_DEFAULT_LIMIT,
-  INCIDENT_LIST_DEFAULT_LIMIT,
   type IncidentDetailResponse,
   type IncidentEventsQuery,
   type IncidentListQuery,
   type IncidentListResponse,
+  JOURNAL_DEFAULT_WINDOW_SECONDS,
+  JOURNAL_LIST_DEFAULT_LIMIT,
   METRICS_QUERY_DEFAULT_LIMIT,
   METRICS_QUERY_DEFAULT_WINDOW_SECONDS,
   type MetricsQuery,
@@ -44,16 +46,23 @@ export class InvalidQueryError extends Error {
   }
 }
 
+function journalWindow(
+  deps: ApiDeps,
+  query: { from?: number | undefined; to?: number | undefined },
+) {
+  // The upper bound is exclusive; include this second in the default window.
+  const to = query.to ?? deps.now() + 1;
+  const from = query.from ?? Math.max(0, to - JOURNAL_DEFAULT_WINDOW_SECONDS);
+  if (from >= to) throw new InvalidQueryError("from must be earlier than to");
+  return { from, to };
+}
+
 export async function getIncidents(
   deps: ApiDeps,
   query: IncidentListQuery,
 ): Promise<IncidentListResponse> {
-  // The upper bound is exclusive; include this second in the default window.
-  const to = query.to ?? deps.now() + 1;
-  const from = query.from ?? Math.max(0, to - INCIDENT_DEFAULT_WINDOW_SECONDS);
-  if (from >= to) throw new InvalidQueryError("from must be earlier than to");
-
-  const limit = query.limit ?? INCIDENT_LIST_DEFAULT_LIMIT;
+  const { from, to } = journalWindow(deps, query);
+  const limit = query.limit ?? JOURNAL_LIST_DEFAULT_LIMIT;
   const fetched = await deps.storage.listIncidents({
     node: query.node,
     from,
@@ -68,6 +77,27 @@ export async function getIncidents(
     to,
     nextBeforeId:
       fetched.length > limit ? (incidents.at(-1)?.id ?? null) : null,
+  };
+}
+
+export async function getCoverageGaps(
+  deps: ApiDeps,
+  query: CoverageGapListQuery,
+): Promise<CoverageGapListResponse> {
+  const { from, to } = journalWindow(deps, query);
+  const limit = query.limit ?? JOURNAL_LIST_DEFAULT_LIMIT;
+  const fetched = await deps.storage.listCoverageGaps({
+    fromMs: from * 1000,
+    toMs: to * 1000,
+    beforeId: query.beforeId,
+    limit: limit + 1,
+  });
+  const gaps = fetched.slice(0, limit);
+  return {
+    gaps,
+    from,
+    to,
+    nextBeforeId: fetched.length > limit ? (gaps.at(-1)?.id ?? null) : null,
   };
 }
 
