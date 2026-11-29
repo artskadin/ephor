@@ -1,10 +1,32 @@
 import type {
+  CoverageGapListQuery,
+  CoverageGapListResponse,
   IncidentDetailResponse,
   IncidentEvent,
   IncidentSummary,
+  RecordedCoverageGap,
 } from "@ephorate/core";
 
 export const JOURNAL_NOW = 1_800_000_000;
+
+export function journalGap(
+  id: number,
+  toMs = JOURNAL_NOW * 1000,
+  reason: RecordedCoverageGap["reason"] = "tick_gap",
+): RecordedCoverageGap {
+  return { id, fromMs: toMs - 15_125, toMs, reason };
+}
+
+export function journalGapPage(
+  {
+    from = JOURNAL_NOW + 1 - 86_400,
+    to = JOURNAL_NOW + 1,
+  }: CoverageGapListQuery = {},
+  gaps: RecordedCoverageGap[] = [],
+  nextBeforeId: number | null = null,
+): CoverageGapListResponse {
+  return { from, to, gaps, nextBeforeId };
+}
 
 export function journalEvent(id: number, value = 96): IncidentEvent {
   return {

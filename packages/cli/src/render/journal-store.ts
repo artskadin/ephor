@@ -1,4 +1,6 @@
 import type {
+  CoverageGapListQuery,
+  CoverageGapListResponse,
   IncidentDetailResponse,
   IncidentEventsQuery,
   IncidentListQuery,
@@ -10,6 +12,7 @@ import type { ScrollMove } from "./scroll";
 
 export interface JournalSource {
   incidents(query: IncidentListQuery): Promise<IncidentListResponse>;
+  coverageGaps(query: CoverageGapListQuery): Promise<CoverageGapListResponse>;
   unreadIncidents(withQueue: boolean): Promise<IncidentUnreadResponse>;
   incident(
     id: number,
@@ -47,11 +50,26 @@ interface ReadProgress {
   failure?: string | undefined;
 }
 
+interface CoverageView {
+  open: boolean;
+  list?: CoverageGapListResponse | undefined;
+  selectedId?: number | undefined;
+  loading: boolean;
+  error?: string | undefined;
+  window?: JournalWindow | undefined;
+}
+
+interface JournalWindow {
+  from: number;
+  to: number;
+}
+
 interface JournalSnapshot {
   active: boolean;
   node?: string | undefined;
   draft?: string | undefined;
   period: (typeof PERIODS)[number];
+  coverage: CoverageView;
   list?: IncidentListResponse | undefined;
   selectedId?: number | undefined;
   unreadCount?: number | undefined;
@@ -66,6 +84,7 @@ export class JournalStore {
   private snapshot: JournalSnapshot = {
     active: false,
     period: PERIODS[0],
+    coverage: { open: false, loading: false },
     loading: false,
   };
   private readonly listeners = new Set<() => void>();
@@ -74,6 +93,8 @@ export class JournalStore {
   private generation = 0;
   private lastPollMs: number | undefined;
   private loadedOlder = false;
+  private coverageGeneration = 0;
+  private loadedOlderGaps = false;
   private countLoading = false;
   private countGeneration = 0;
   private stopped = false;
@@ -93,14 +114,24 @@ export class JournalStore {
     if (this.snapshot.detail) return;
     const active = !this.snapshot.active;
     this.generation++;
-    this.update({ active, loading: false, error: undefined });
-    if (!active) void this.fetchUnreadCount();
-    else if (!this.loadedOlder) void this.fetchFirst();
+    this.update({
+      active,
+      loading: false,
+      error: undefined,
+      coverage: this.closeCoverage(),
+    });
+    if (!active) {
+      void this.fetchUnreadCount();
+    } else {
+      if (this.loadedOlder) this.refreshCoveragePreview(true);
+      else void this.fetchFirst(true);
+    }
   }
 
   async stop(): Promise<string | undefined> {
     this.stopped = true;
     this.generation++;
+    this.coverageGeneration++;
     await Promise.all(
       Array.from(this.reads, async ([id, progress]) => {
         // Let the in-flight write finish, then retry a remaining prefix once.
@@ -122,20 +153,37 @@ export class JournalStore {
     if (this.stopped || this.lastPollMs === updatedMs) return;
     this.lastPollMs = updatedMs;
     this.retryReads();
-    const { active, detail, draft, loading } = this.snapshot;
+    const { active, detail, draft, loading, coverage } = this.snapshot;
     if (!active) {
       void this.fetchUnreadCount();
       return;
     }
-    if (!detail && draft === undefined && !loading && !this.loadedOlder) {
-      void this.fetchFirst();
+    if (detail || draft !== undefined) return;
+    if (coverage.open) {
+      if (!coverage.loading && !this.loadedOlderGaps) void this.fetchCoverage();
+    } else if (!loading && !coverage.loading && !this.loadedOlder) {
+      // Let the preview settle for this window before rolling it forward.
+      void this.fetchFirst(true);
     }
   }
 
   nextPeriod(): void {
     const index = PERIODS.indexOf(this.snapshot.period);
     const period = PERIODS[(index + 1) % PERIODS.length] ?? PERIODS[0];
-    this.changeFilter({ period });
+    this.coverageGeneration++;
+    this.changeFilter({
+      period,
+      coverage: { open: this.snapshot.coverage.open, loading: false },
+    });
+    if (this.snapshot.coverage.open) void this.fetchCoverage();
+  }
+
+  openCoverage(): void {
+    const { active, coverage, detail, draft } = this.snapshot;
+    if (!active || detail || draft !== undefined || coverage.open) return;
+    this.updateCoverage({ open: true });
+    if (!coverage.loading && !coverage.list && !coverage.error)
+      this.refreshCoveragePreview();
   }
 
   beginFilter(): void {
@@ -165,22 +213,31 @@ export class JournalStore {
         loading: false,
         error: undefined,
       });
+    } else if (this.snapshot.coverage.open) {
+      const refresh = this.loadedOlderGaps || this.snapshot.coverage.loading;
+      this.update({ coverage: this.closeCoverage() });
+      this.refreshCoveragePreview(refresh);
+      if (!this.snapshot.list && !this.snapshot.loading) void this.fetchFirst();
     }
   }
 
   refresh(): void {
+    const { detail, coverage } = this.snapshot;
+    if (detail === undefined && coverage.open) {
+      if (!coverage.loading) void this.fetchCoverage();
+      return;
+    }
     this.retryReads();
-    if (this.snapshot.loading) return;
-    const { detail } = this.snapshot;
     if (detail === undefined) {
-      void this.fetchFirst();
-    } else {
+      if (!this.snapshot.loading) void this.fetchFirst(true);
+    } else if (!this.snapshot.loading) {
       void this.fetchDetail(detail.id, detail.data?.events.at(-1)?.id);
     }
   }
 
   openSelected(): void {
-    const { selectedId, list } = this.snapshot;
+    const { selectedId, list, coverage } = this.snapshot;
+    if (coverage.open) return;
     const id = selectedId ?? list?.incidents[0]?.id;
     if (id === undefined) return;
     this.open(id);
@@ -224,7 +281,28 @@ export class JournalStore {
   }
 
   move(move: ScrollMove, pageSize: number): void {
-    const { detail, list, selectedId, loading } = this.snapshot;
+    const { detail, list, selectedId, loading, coverage } = this.snapshot;
+    if (detail === undefined && coverage.open) {
+      const { list, selectedId, loading } = coverage;
+      if (!list?.gaps.length) return;
+      const current = Math.max(
+        0,
+        list.gaps.findIndex(({ id }) => id === selectedId),
+      );
+      const target = moved(move, current, list.gaps.length, pageSize);
+      if (
+        target >= list.gaps.length &&
+        list.nextBeforeId !== null &&
+        !loading
+      ) {
+        void this.fetchCoverage(list);
+      } else {
+        this.updateCoverage({
+          selectedId: list.gaps[Math.min(target, list.gaps.length - 1)]?.id,
+        });
+      }
+      return;
+    }
     if (detail) {
       const events = detail.data?.events ?? [];
       if (events.length === 0) return;
@@ -302,16 +380,21 @@ export class JournalStore {
     void this.fetchFirst();
   }
 
-  private async fetchFirst(): Promise<void> {
-    const { period, node } = this.snapshot;
+  private window(): JournalWindow {
     const to = this.collectorNow() + 1;
+    return { from: Math.max(0, to - this.snapshot.period.seconds), to };
+  }
+
+  private async fetchFirst(refreshPreview = false): Promise<void> {
+    const { node } = this.snapshot;
+    const window = this.window();
     this.loadedOlder = false;
+    const generation = this.generation + 1;
     await this.load(
       () =>
         this.source.incidents({
           node,
-          from: Math.max(0, to - period.seconds),
-          to,
+          ...window,
         }),
       (list) => {
         const selected =
@@ -326,6 +409,76 @@ export class JournalStore {
         };
       },
     );
+    if (generation === this.generation && !this.snapshot.coverage.open)
+      this.refreshCoveragePreview(refreshPreview, this.snapshot.list ?? window);
+  }
+
+  private refreshCoveragePreview(
+    force = false,
+    window: JournalWindow = this.snapshot.list ?? this.window(),
+  ): void {
+    const { coverage } = this.snapshot;
+    const matches =
+      coverage.window?.from === window.from && coverage.window.to === window.to;
+    if (!matches || (force && !coverage.loading))
+      void this.fetchCoverage(undefined, window);
+  }
+
+  private async fetchCoverage(
+    previous?: CoverageGapListResponse,
+    window = this.window(),
+  ): Promise<void> {
+    if (!previous) this.loadedOlderGaps = false;
+    const beforeId = previous?.nextBeforeId ?? undefined;
+    const { from, to } = previous ?? window;
+    const generation = ++this.coverageGeneration;
+    const selectedAtRequest = this.snapshot.coverage.selectedId;
+    this.updateCoverage({
+      window: { from, to },
+      loading: true,
+      error: undefined,
+      list:
+        this.snapshot.coverage.list?.from === from &&
+        this.snapshot.coverage.list.to === to
+          ? this.snapshot.coverage.list
+          : undefined,
+    });
+    try {
+      const page = await this.source.coverageGaps({ from, to, beforeId });
+      if (generation !== this.coverageGeneration) return;
+      this.loadedOlderGaps = previous !== undefined;
+      const gaps = [...(previous?.gaps ?? []), ...page.gaps];
+      const { open, selectedId } = this.snapshot.coverage;
+      const selected =
+        open && previous && selectedId === selectedAtRequest
+          ? (page.gaps[0] ?? gaps.find(({ id }) => id === selectedId))
+          : gaps.find(({ id }) => id === selectedId);
+      this.updateCoverage({
+        list: { ...page, gaps },
+        selectedId: (selected ?? gaps[0])?.id,
+        loading: false,
+      });
+    } catch (error) {
+      if (generation === this.coverageGeneration)
+        this.updateCoverage({ loading: false, error: errorText(error) });
+    }
+  }
+
+  private updateCoverage(change: Partial<CoverageView>): void {
+    this.update({ coverage: { ...this.snapshot.coverage, ...change } });
+  }
+
+  private closeCoverage(): CoverageView {
+    const coverage = this.snapshot.coverage;
+    const wasPaged = this.loadedOlderGaps;
+    this.coverageGeneration++;
+    this.loadedOlderGaps = false;
+    return {
+      ...coverage,
+      open: false,
+      loading: false,
+      ...(wasPaged ? { list: undefined, selectedId: undefined } : {}),
+    };
   }
 
   private async fetchUnreadCount(force = false): Promise<void> {

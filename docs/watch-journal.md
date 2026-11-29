@@ -10,6 +10,7 @@ were recorded in the selected period, not that all services worked.
 | `↑` / `↓` or `k` / `j` | Select a card. Moving past the loaded cards fetches an older page. |
 | `PgUp` / `PgDn` | Move by a screen of cards. |
 | `Enter` | Open the selected card over the table. |
+| `g` | Browse collector-wide observation gaps. |
 | `n` | Enter an exact node name, including an old name from the journal. An empty field selects all nodes. `Enter` applies, `Esc` cancels, `Ctrl-U` clears the field. |
 | `p` | Cycle the rolling `24h`, `7d`, and `30d` windows. |
 | `r` | Reload the newest page with the same filters. |
@@ -18,6 +19,26 @@ were recorded in the selected period, not that all services worked.
 
 The first page refreshes on the watch poll. Once older pages are loaded
 they keep their window and position; `r` returns to the newest page.
+
+## Collector-wide observation gaps
+
+The `Coverage gaps` line previews the most recently recorded gap in the
+selected period. Press **`g`** for a separate list with the original
+start and end times (UTC). **`↑` / `↓`** or **`PgUp` / `PgDn`** browse
+it and load older pages; **`r`** reloads the newest gap page. **`Esc`**
+returns to the incident list at the same selection. Leaving the gap
+list discards its older pages; the preview follows the incident table's
+window rather than the one used to browse those pages. Automatic refresh
+waits for the current preview request before advancing that window;
+**`p`** changes the period for both lists immediately. The node filter
+only affects incidents.
+
+A gap describes the collector's observation, not an outage or recovery
+on a node. It has no unread marker and does not affect the Nodes count.
+An empty list says no gaps were recorded in that period. If the
+[gap API](incident-journal-api.md#get-apicoverage-gaps-collector-wide-observation-gaps)
+is unavailable (for example, on an older collector), Journal says so
+without hiding incidents.
 
 ## Open a card without leaving Nodes
 

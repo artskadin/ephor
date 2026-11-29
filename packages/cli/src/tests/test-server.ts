@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import type {
   AcknowledgementResponse,
   CheckResponse,
+  CoverageGapListResponse,
   IncidentDetailResponse,
   IncidentListResponse,
   IncidentReadState,
@@ -33,6 +34,7 @@ interface CollectorBehaviour {
   incidentRead?: IncidentReadState | undefined;
   incidentUnread?: IncidentUnreadResponse | undefined;
   incidentQueue?: IncidentUnreadResponse | undefined;
+  coverageGapPage?: CoverageGapListResponse | undefined;
 }
 
 /** A recorded request, its body read in full. */
@@ -122,6 +124,8 @@ function answerTo(
   }
 
   const path = request.url?.split("?")[0];
+  if (request.method === "GET" && path === "/api/coverage-gaps")
+    return behaviour.coverageGapPage;
   if (request.method === "GET" && path === "/api/incidents/unread") {
     return request.url?.endsWith("?queue=1")
       ? behaviour.incidentQueue

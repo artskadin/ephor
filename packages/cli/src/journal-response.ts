@@ -2,9 +2,40 @@ import { z } from "zod";
 
 const Id = z.int().positive();
 const Timestamp = z.int().nonnegative().max(8_640_000_000_000);
+const Milliseconds = z.int().nonnegative().max(8_640_000_000_000_000);
 const Count = z.int().nonnegative();
 const Verdict = z.enum(["ok", "partial", "blocked", "down", "unknown"]);
 const StopReason = z.enum(["not_monitored", "rule_changed"]);
+
+export const CoverageGapPageSchema = z
+  .object({
+    from: Timestamp,
+    to: Timestamp,
+    gaps: z.array(
+      z
+        .object({
+          id: Id,
+          fromMs: Milliseconds,
+          toMs: Milliseconds,
+          reason: z.enum(["tick_gap", "restart"]),
+        })
+        .strict(),
+    ),
+    nextBeforeId: Id.nullable(),
+  })
+  .strict()
+  .refine(
+    ({ from, to, gaps, nextBeforeId }) =>
+      from < to &&
+      (nextBeforeId === null || nextBeforeId === gaps.at(-1)?.id) &&
+      gaps.every(
+        (gap, index) =>
+          gap.fromMs < gap.toMs &&
+          gap.fromMs < to * 1000 &&
+          gap.toMs > from * 1000 &&
+          (index === 0 || gap.id < (gaps[index - 1]?.id ?? 0)),
+      ),
+  );
 const Endpoint = z
   .object({
     name: z.string(),

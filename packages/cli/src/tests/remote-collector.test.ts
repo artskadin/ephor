@@ -3,7 +3,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ApiError } from "../api-client";
 import { RemoteCollector } from "../remote-collector";
 import type { Tunnel } from "../tunnel";
-import { journalCard, journalDetail, journalEvent } from "./journal-data";
+import {
+  journalCard,
+  journalDetail,
+  journalEvent,
+  journalGap,
+  journalGapPage,
+} from "./journal-data";
 import { closedPortUrl, collectorOf, stateOf, TOKEN } from "./test-server";
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -54,11 +60,13 @@ describe("RemoteCollector", () => {
     const incidentDetail = journalDetail(42, [event]);
     const incidentRead = { readThroughEventId: event.id, unread: false };
     const incidentQueue = { count: 1, ids: [42] };
+    const coverageGapPage = journalGapPage({}, [journalGap(41)]);
     const collector = await collectorOf(stateOf(), {
       incidentList,
       incidentDetail,
       incidentRead,
       incidentQueue,
+      coverageGapPage,
     });
     cleanups.push(collector.close);
     const tunnels = tunnelsTo(collector.url);
@@ -66,6 +74,7 @@ describe("RemoteCollector", () => {
     await remote.state();
     await expect(remote.unreadIncidents(true)).resolves.toEqual(incidentQueue);
     await expect(remote.incidents({})).resolves.toEqual(incidentList);
+    await expect(remote.coverageGaps({})).resolves.toEqual(coverageGapPage);
     await expect(remote.incident(42, {})).resolves.toEqual(incidentDetail);
     await expect(remote.markIncidentRead(42, event.id)).resolves.toEqual(
       incidentRead,

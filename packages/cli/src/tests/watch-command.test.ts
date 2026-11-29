@@ -6,7 +6,12 @@ import { ApiClient, ApiError } from "../api-client";
 import { runWatch } from "../commands/watch";
 import { UsageError } from "../exit-code";
 import type { JournalSource } from "../render/journal-store";
-import { journalCard, journalDetail, journalEvent } from "./journal-data";
+import {
+  journalCard,
+  journalDetail,
+  journalEvent,
+  journalGapPage,
+} from "./journal-data";
 import { closedPortUrl, stateOf, TOKEN } from "./test-server";
 
 const ENTER_ALTERNATE_SCREEN = "\u001b[?1049h";
@@ -155,6 +160,7 @@ describe("runWatch", () => {
         state: async () => stateOf({ name: "gateway", status: "ok" }),
       },
       journalSource: {
+        coverageGaps: async (query) => journalGapPage(query),
         incidents: async () => ({
           from: 0,
           to: 1,

@@ -5,6 +5,8 @@ import {
   CHECK_MAX_WAIT_SECONDS,
   type CheckRequest,
   type CheckResponse,
+  type CoverageGapListQuery,
+  type CoverageGapListResponse,
   type IncidentDetailResponse,
   type IncidentEventsQuery,
   type IncidentListQuery,
@@ -88,6 +90,26 @@ export class ApiClient {
       throw this.badAnswer(route, "is not an incident list");
     }
     return answer as IncidentListResponse;
+  }
+
+  async coverageGaps(
+    query: CoverageGapListQuery,
+  ): Promise<CoverageGapListResponse> {
+    const { CoverageGapPageSchema } = await import("./journal-response");
+    const route = "/api/coverage-gaps";
+    const answer = await this.request("GET", withQuery(route, query));
+    const parsed = CoverageGapPageSchema.safeParse(answer);
+    if (
+      !parsed.success ||
+      (query.from !== undefined && query.from !== parsed.data.from) ||
+      (query.to !== undefined && query.to !== parsed.data.to) ||
+      parsed.data.gaps.some(
+        ({ id }) => query.beforeId !== undefined && id >= query.beforeId,
+      )
+    ) {
+      throw this.badAnswer(route, "is not a coverage gap page");
+    }
+    return parsed.data;
   }
 
   async unreadIncidents(withQueue: boolean): Promise<IncidentUnreadResponse> {

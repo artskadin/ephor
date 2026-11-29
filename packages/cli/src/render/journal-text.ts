@@ -3,6 +3,7 @@ import type {
   IncidentDetailResponse,
   IncidentEvent,
   IncidentSubject,
+  RecordedCoverageGap,
 } from "@ephorate/core";
 
 const STATES = {
@@ -127,6 +128,18 @@ export function journalEventText(
 
 export function journalTime(seconds: number): string {
   return `${new Date(seconds * 1000).toISOString().slice(0, 16).replace("T", " ")}Z`;
+}
+
+export function coverageGapWindow({
+  fromMs,
+  toMs,
+}: RecordedCoverageGap): string {
+  const stamp = (ms: number) =>
+    new Date(ms)
+      .toISOString()
+      .replace("T", " ")
+      .replace(/\.000Z$/, "Z");
+  return `${stamp(fromMs)} → ${stamp(toMs)}`;
 }
 
 /** Evidence may contain SSH stderr or text from a remote collector. */

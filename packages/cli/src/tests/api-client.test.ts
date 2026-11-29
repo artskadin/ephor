@@ -2,7 +2,14 @@ import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { ApiClient, ApiError } from "../api-client";
-import { journalCard, journalDetail, journalEvent } from "./journal-data";
+import {
+  JOURNAL_NOW,
+  journalCard,
+  journalDetail,
+  journalEvent,
+  journalGap,
+  journalGapPage,
+} from "./journal-data";
 import {
   closed,
   closedPortUrl,
@@ -15,6 +22,58 @@ import {
 const cleanups: (() => Promise<void>)[] = [];
 
 describe("ApiClient journal", () => {
+  it("requests a coverage gap page without incident fields or writes", async () => {
+    const query = {
+      from: JOURNAL_NOW - 10,
+      to: JOURNAL_NOW + 1,
+      beforeId: 40,
+      limit: 1,
+    };
+    const coverageGapPage = journalGapPage(query, [journalGap(30)], 30);
+    const collector = await collectorOf(stateOf(), { coverageGapPage });
+    cleanups.push(collector.close);
+    const client = new ApiClient({ apiUrl: collector.url, token: TOKEN });
+
+    await expect(client.coverageGaps(query)).resolves.toEqual(coverageGapPage);
+    expect(collector.requests).toEqual([
+      {
+        method: "GET",
+        url: `/api/coverage-gaps?from=${query.from}&to=${query.to}&beforeId=40&limit=1`,
+        authorization: `Bearer ${TOKEN}`,
+        body: "",
+      },
+    ]);
+  });
+
+  it.each([
+    [
+      "non-decreasing IDs",
+      journalGapPage({}, [journalGap(10), journalGap(11)]),
+    ],
+    ["inconsistent cursor", journalGapPage({}, [journalGap(10)], 11)],
+    [
+      "out-of-window interval",
+      journalGapPage({}, [journalGap(10, (JOURNAL_NOW - 2 * 86_400) * 1000)]),
+    ],
+    [
+      "backwards interval",
+      journalGapPage({}, [
+        { ...journalGap(10), fromMs: JOURNAL_NOW * 1000 + 1 },
+      ]),
+    ],
+    ["gap at the exclusive cursor", journalGapPage({}, [journalGap(40)])],
+    ["wrong response window", journalGapPage({ from: JOURNAL_NOW - 60 })],
+  ])("refuses a coverage page with %s", async (_name, answer) => {
+    const apiUrl = await serverAnswering(200, JSON.stringify(answer));
+    const client = new ApiClient({ apiUrl, token: TOKEN });
+    await expect(
+      client.coverageGaps({
+        from: JOURNAL_NOW + 1 - 86_400,
+        beforeId: 40,
+      }),
+    ).rejects.toMatchObject({ failure: "bad-answer" });
+  });
+
   it("sends filters, event cursor and the explicit read boundary", async () => {
     const event = journalEvent(103);
     const incidentList = {

@@ -3,6 +3,8 @@ import type {
   AcknowledgeRequest,
   CheckRequest,
   CheckResponse,
+  CoverageGapListQuery,
+  CoverageGapListResponse,
   IncidentDetailResponse,
   IncidentEventsQuery,
   IncidentListQuery,
@@ -47,6 +49,10 @@ export class RemoteCollector {
 
   incidents(query: IncidentListQuery): Promise<IncidentListResponse> {
     return this.call((client) => client.incidents(query));
+  }
+
+  coverageGaps(query: CoverageGapListQuery): Promise<CoverageGapListResponse> {
+    return this.call((client) => client.coverageGaps(query));
   }
 
   unreadIncidents(withQueue: boolean): Promise<IncidentUnreadResponse> {
