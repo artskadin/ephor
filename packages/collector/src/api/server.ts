@@ -6,6 +6,10 @@ import {
   CheckRequestSchema,
   describeIssues,
   type ErrorResponse,
+  IncidentEventsQuerySchema,
+  IncidentListQuerySchema,
+  IncidentParamsSchema,
+  IncidentReadSchema,
   type Logger,
   MetricsQuerySchema,
   type RemovedAcknowledgementResponse,
@@ -15,6 +19,8 @@ import {
   type ApiDeps,
   deleteAcknowledgement,
   getHealth,
+  getIncident,
+  getIncidents,
   getMetrics,
   getNode,
   getState,
@@ -78,6 +84,57 @@ export function createApiServer(options: ApiServerOptions): FastifyInstance {
     ...(await getState(options.deps)),
     version,
   }));
+
+  app.get("/api/incidents", async (request, reply) => {
+    const query = IncidentListQuerySchema.safeParse(request.query);
+    if (!query.success)
+      return sendError(reply, 400, describeIssues(query.error));
+    reply.header("Cache-Control", "no-store");
+    return getIncidents(options.deps, query.data);
+  });
+
+  app.get("/api/incidents/:id", async (request, reply) => {
+    const params = IncidentParamsSchema.safeParse(request.params);
+    if (!params.success)
+      return sendError(reply, 400, describeIssues(params.error));
+    const query = IncidentEventsQuerySchema.safeParse(request.query);
+    if (!query.success)
+      return sendError(reply, 400, describeIssues(query.error));
+
+    const { id } = params.data;
+    const found = await getIncident(options.deps, id, query.data);
+    if (found === undefined)
+      return sendError(reply, 404, `unknown incident "${id}"`);
+    reply.header("Cache-Control", "no-store");
+    return found;
+  });
+
+  app.post("/api/incidents/:id/read", async (request, reply) => {
+    const params = IncidentParamsSchema.safeParse(request.params);
+    if (!params.success)
+      return sendError(reply, 400, describeIssues(params.error));
+    const body = IncidentReadSchema.safeParse(request.body);
+    if (!body.success) return sendError(reply, 400, describeIssues(body.error));
+
+    const { id } = params.data;
+    const { throughEventId } = body.data;
+    const result = await options.deps.storage.markIncidentRead(
+      id,
+      throughEventId,
+    );
+    switch (result.kind) {
+      case "saved":
+        return result.state;
+      case "unknown_incident":
+        return sendError(reply, 404, `unknown incident "${id}"`);
+      case "wrong_event":
+        return sendError(
+          reply,
+          400,
+          `"throughEventId" must belong to incident "${id}"`,
+        );
+    }
+  });
 
   app.get<{ Params: { name: string } }>(
     "/api/nodes/:name",

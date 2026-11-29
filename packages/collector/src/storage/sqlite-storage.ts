@@ -3,7 +3,12 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   type Acknowledgement,
+  type IncidentDetailResponse,
+  type IncidentEventsFilter,
+  type IncidentListFilter,
   type IncidentMonitor,
+  type IncidentReadResult,
+  type IncidentSummary,
   isMetricStatus,
   type JournalBatch,
   type Logger,
@@ -12,6 +17,7 @@ import {
   type Storage,
 } from "@ephorate/core";
 import { stopUnmonitoredIncidents, writeJournal } from "./journal";
+import { getIncident, listIncidents, markIncidentRead } from "./journal-reader";
 import { applyMigrations, MIGRATIONS, SILENT_LOGGER } from "./migrations";
 
 interface AcknowledgementRow {
@@ -81,7 +87,7 @@ export class SqliteStorage implements Storage {
       WHERE excluded.ts >= metrics_latest.ts
     `);
 
-    this.writeTransaction(() => {
+    this.transaction("BEGIN IMMEDIATE", () => {
       for (const point of points) {
         const value = point.value ?? null;
         const ok = point.ok === undefined ? null : point.ok ? 1 : 0;
@@ -98,8 +104,30 @@ export class SqliteStorage implements Storage {
     monitors: readonly IncidentMonitor[],
     observedAt: number,
   ): Promise<void> {
-    this.writeTransaction(() =>
+    this.transaction("BEGIN IMMEDIATE", () =>
       stopUnmonitoredIncidents(this.database, monitors, observedAt),
+    );
+  }
+
+  async listIncidents(filter: IncidentListFilter): Promise<IncidentSummary[]> {
+    return listIncidents(this.database, filter);
+  }
+
+  async getIncident(
+    id: number,
+    filter: IncidentEventsFilter,
+  ): Promise<IncidentDetailResponse | undefined> {
+    return this.transaction("BEGIN", () =>
+      getIncident(this.database, id, filter),
+    );
+  }
+
+  async markIncidentRead(
+    id: number,
+    throughEventId: number,
+  ): Promise<IncidentReadResult> {
+    return this.transaction("BEGIN IMMEDIATE", () =>
+      markIncidentRead(this.database, id, throughEventId),
     );
   }
 
@@ -223,11 +251,15 @@ export class SqliteStorage implements Storage {
     this.database.close();
   }
 
-  private writeTransaction(write: () => void): void {
-    this.database.exec("BEGIN IMMEDIATE");
+  private transaction<T>(
+    begin: "BEGIN" | "BEGIN IMMEDIATE",
+    operation: () => T,
+  ): T {
+    this.database.exec(begin);
     try {
-      write();
+      const result = operation();
       this.database.exec("COMMIT");
+      return result;
     } catch (error) {
       if (this.database.isTransaction) this.database.exec("ROLLBACK");
       throw error;

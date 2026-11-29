@@ -1,0 +1,338 @@
+import {
+  createLogger,
+  type IncidentAssessment,
+  type IncidentObservation,
+} from "@ephorate/core";
+import type { FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { SqliteStorage } from "../../storage/sqlite-storage";
+import { createApiServer } from "../server";
+import { depsOf, NOW } from "./fixtures";
+
+const TOKEN = "fixture-token";
+const HEADERS = { authorization: `Bearer ${TOKEN}` };
+
+function threshold(
+  nodeName: string,
+  assessment: IncidentAssessment,
+): IncidentObservation {
+  return {
+    subject: {
+      nodeName,
+      kind: "system",
+      check: {
+        kind: "threshold",
+        metric: "system.disk_percent",
+        threshold: { warn: 85, critical: 95, worseWhen: "above" },
+      },
+    },
+    subjectKey: JSON.stringify([nodeName, "threshold", "system.disk_percent"]),
+    ruleKey: JSON.stringify(["above", 85, 95]),
+    assessment,
+  };
+}
+
+const warn: IncidentAssessment = {
+  state: "breached",
+  severity: "warn",
+  evidence: { kind: "threshold", value: 90 },
+};
+const critical: IncidentAssessment = {
+  state: "breached",
+  severity: "critical",
+  evidence: { kind: "threshold", value: 96 },
+};
+const healthy: IncidentAssessment = {
+  state: "healthy",
+  evidence: { kind: "threshold", value: 80 },
+};
+
+describe("incident API with SQLite", () => {
+  let storage: SqliteStorage;
+  let server: FastifyInstance;
+  let now: number;
+
+  beforeEach(async () => {
+    storage = new SqliteStorage(":memory:");
+    await storage.migrate();
+    now = NOW;
+    const logger = createLogger({ level: "silent" });
+    server = createApiServer({
+      settings: { enabled: true, bind: "127.0.0.1", port: 31_556 },
+      deps: depsOf([], { storage, now: () => now }),
+      token: TOKEN,
+      logger,
+      version: "fixture",
+    });
+  });
+
+  afterEach(async () => {
+    await server.close();
+    await storage.close();
+  });
+
+  const write = (
+    nodeName: string,
+    at: number,
+    assessment: IncidentAssessment = warn,
+  ) =>
+    storage.write([], {
+      observedAt: at,
+      observations: [threshold(nodeName, assessment)],
+    });
+
+  const get = (url: string) => server.inject({ url, headers: HEADERS });
+  const mark = (id: number, throughEventId: unknown) =>
+    server.inject({
+      method: "POST",
+      url: `/api/incidents/${id}/read`,
+      headers: HEADERS,
+      payload: { throughEventId },
+    });
+
+  it.each([
+    { method: "GET", url: "/api/incidents?from=bad" },
+    { method: "GET", url: "/api/incidents/bad" },
+    { method: "POST", url: "/api/incidents/1/read" },
+  ] as const)(
+    "requires authentication before validation for $method $url",
+    async ({ method, url }) => {
+      const response = await server.inject({ method, url });
+      expect(response.statusCode).toBe(401);
+    },
+  );
+
+  it("uses a day by default, including incidents opened during the current second", async () => {
+    await write("gateway", NOW);
+    const response = await get("/api/incidents");
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(response.json()).toMatchObject({
+      from: NOW + 1 - 86_400,
+      to: NOW + 1,
+      nextBeforeId: null,
+      incidents: [
+        {
+          subject: {
+            nodeName: "gateway",
+            kind: "system",
+            check: { metric: "system.disk_percent" },
+          },
+          firstObservedAt: NOW,
+          lastEventId: 1,
+          state: "open",
+          endedAt: null,
+          endReason: null,
+          readThroughEventId: null,
+          unread: true,
+          lastEvent: {
+            id: 1,
+            kind: "opened",
+            observedAt: NOW,
+            assessment: warn,
+          },
+        },
+      ],
+    });
+    expect(response.json().incidents[0]).not.toHaveProperty("events");
+    expect(response.json().incidents[0]).not.toHaveProperty("subject_key");
+  });
+
+  it("finds episodes overlapping the window, including nodes no longer configured", async () => {
+    const from = NOW - 100;
+    const to = NOW - 50;
+    await write("ends-before", from - 40);
+    await write("ends-before", from - 1, healthy);
+    await write("retired", from - 20);
+    await write("retired", from, healthy);
+    await write("still-open", from - 10);
+    await write("starts-inside", to - 1);
+    await write("starts-at-end", to);
+
+    const response = await get(`/api/incidents?from=${from}&to=${to}`);
+    expect(response.statusCode).toBe(200);
+    expect(
+      response
+        .json()
+        .incidents.map(
+          (incident: { subject: { nodeName: string } }) =>
+            incident.subject.nodeName,
+        ),
+    ).toEqual(["starts-inside", "still-open", "retired"]);
+    const filtered = await get(
+      `/api/incidents?from=${from}&to=${to}&node=retired`,
+    );
+    expect(filtered.statusCode).toBe(200);
+    expect(filtered.json().incidents).toHaveLength(1);
+    expect(filtered.json().incidents[0]).toMatchObject({
+      state: "recovered",
+      endedAt: from,
+      subject: { nodeName: "retired" },
+    });
+    const missing = await get("/api/incidents?node=missing");
+    expect(missing.statusCode).toBe(200);
+    expect(missing.json()).toMatchObject({ incidents: [], nextBeforeId: null });
+  });
+
+  it("paginates by immutable opening id despite new incidents and updates", async () => {
+    await write("first", NOW - 3);
+    await write("second", NOW - 2);
+    await write("third", NOW - 1);
+    const first = (await get("/api/incidents?limit=2")).json();
+    expect(first.incidents.map(({ id }: { id: number }) => id)).toEqual([3, 2]);
+    expect(first.nextBeforeId).toBe(2);
+
+    await write("first", NOW, critical);
+    await write("new", NOW);
+    now += 5;
+    const second = (
+      await get(
+        `/api/incidents?limit=2&beforeId=${first.nextBeforeId}&from=${first.from}&to=${first.to}`,
+      )
+    ).json();
+    expect(
+      second.incidents.map(
+        ({ id, lastEvent }: { id: number; lastEvent: { kind: string } }) => [
+          id,
+          lastEvent.kind,
+        ],
+      ),
+    ).toEqual([[1, "changed"]]);
+    expect(second.nextBeforeId).toBeNull();
+  });
+
+  it("reads one episode's events by id, without marking anything read", async () => {
+    await write("gateway", NOW, warn);
+    await write("other", NOW, warn);
+    await write("gateway", NOW, critical);
+    await write("gateway", NOW, healthy);
+    const firstResponse = await get("/api/incidents/1?limit=2");
+    expect(firstResponse.statusCode).toBe(200);
+    expect(firstResponse.headers["cache-control"]).toBe("no-store");
+    const first = firstResponse.json();
+    expect(first).toMatchObject({
+      incident: {
+        id: 1,
+        lastEventId: 4,
+        state: "recovered",
+        lastEventAt: NOW,
+        unread: true,
+        readThroughEventId: null,
+      },
+      events: [
+        { id: 1, kind: "opened" },
+        { id: 3, kind: "changed" },
+      ],
+      nextAfterEventId: 3,
+    });
+    const second = (
+      await get(
+        `/api/incidents/1?afterEventId=${first.nextAfterEventId}&limit=2`,
+      )
+    ).json();
+    expect(second).toMatchObject({
+      incident: { unread: true, readThroughEventId: null },
+      events: [
+        { id: 4, kind: "recovered", observedAt: NOW, assessment: healthy },
+      ],
+      nextAfterEventId: null,
+    });
+    expect(
+      (await get("/api/incidents/1?afterEventId=4")).json().events,
+    ).toEqual([]);
+    expect((await get("/api/incidents/999")).statusCode).toBe(404);
+  });
+
+  it("returns configuration stops as a reason, not a measured recovery", async () => {
+    await write("gateway", NOW - 10);
+    await storage.reconcileIncidents([], NOW);
+    const response = await get("/api/incidents/1");
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      incident: {
+        state: "observation_stopped",
+        endReason: "not_monitored",
+        endedAt: NOW,
+      },
+      events: [
+        { kind: "opened" },
+        { kind: "observation_stopped", reason: "not_monitored" },
+      ],
+    });
+  });
+
+  it("keeps unseen events unread and does not rewind the cursor", async () => {
+    await write("gateway", NOW - 1);
+    const shown = (await get("/api/incidents/1")).json().events[0].id;
+    await write("other", NOW, warn);
+    await write("gateway", NOW, critical);
+
+    const previous = await mark(1, shown);
+    expect(previous.statusCode).toBe(200);
+    expect(previous.json()).toEqual({
+      readThroughEventId: shown,
+      unread: true,
+    });
+    const list = (await get("/api/incidents?node=gateway")).json();
+    expect(list.incidents[0]).toMatchObject({
+      readThroughEventId: shown,
+      unread: true,
+    });
+    const latest = (await get(`/api/incidents/1?afterEventId=${shown}`)).json()
+      .events[0].id;
+    expect((await mark(1, latest)).json()).toEqual({
+      readThroughEventId: latest,
+      unread: false,
+    });
+    expect((await mark(1, latest)).json()).toEqual({
+      readThroughEventId: latest,
+      unread: false,
+    });
+    expect((await mark(1, shown)).json()).toEqual({
+      readThroughEventId: latest,
+      unread: false,
+    });
+  });
+
+  it("rejects another incident's event and an unknown event without changing the cursor", async () => {
+    await write("gateway", NOW);
+    await write("other", NOW);
+    expect((await mark(1, 2)).statusCode).toBe(400);
+    expect((await mark(1, 999)).statusCode).toBe(400);
+    expect((await mark(999, 1)).statusCode).toBe(404);
+    expect((await get("/api/incidents/1")).json().incident).toMatchObject({
+      readThroughEventId: null,
+      unread: true,
+    });
+  });
+
+  it.each([
+    "/api/incidents?from=",
+    "/api/incidents?from=2&to=2",
+    "/api/incidents?from=3&to=2",
+    `/api/incidents?from=${NOW + 1}`,
+    "/api/incidents?to=0",
+    "/api/incidents?limit=201",
+    "/api/incidents?limit=2&limit=4",
+    "/api/incidents?beforeId=0",
+    "/api/incidents?offset=1",
+    "/api/incidents/9007199254740992",
+    "/api/incidents/-1",
+    "/api/incidents/1e3",
+    "/api/incidents/1?afterEventId=0",
+    "/api/incidents/1?limit=0",
+  ])("rejects malformed input: %s", async (path) => {
+    const response = await get(path);
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({ error: expect.any(String) });
+  });
+
+  it.each(["1", 0, 1.5, 9_007_199_254_740_992, null])(
+    "requires a positive, safe integer in the JSON read body (%s)",
+    async (value) => {
+      await write("gateway", NOW);
+      expect((await mark(1, value)).statusCode).toBe(400);
+      expect((await get("/api/incidents/1")).json().incident.unread).toBe(true);
+    },
+  );
+});

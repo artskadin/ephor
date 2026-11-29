@@ -6,6 +6,13 @@ import {
   type CheckRequest,
   type CheckResponse,
   type HealthResponse,
+  INCIDENT_DEFAULT_WINDOW_SECONDS,
+  INCIDENT_EVENTS_DEFAULT_LIMIT,
+  INCIDENT_LIST_DEFAULT_LIMIT,
+  type IncidentDetailResponse,
+  type IncidentEventsQuery,
+  type IncidentListQuery,
+  type IncidentListResponse,
   METRICS_QUERY_DEFAULT_LIMIT,
   METRICS_QUERY_DEFAULT_WINDOW_SECONDS,
   type MetricsQuery,
@@ -35,6 +42,44 @@ export class InvalidQueryError extends Error {
     super(message);
     this.name = "InvalidQueryError";
   }
+}
+
+export async function getIncidents(
+  deps: ApiDeps,
+  query: IncidentListQuery,
+): Promise<IncidentListResponse> {
+  // The upper bound is exclusive; include this second in the default window.
+  const to = query.to ?? deps.now() + 1;
+  const from = query.from ?? Math.max(0, to - INCIDENT_DEFAULT_WINDOW_SECONDS);
+  if (from >= to) throw new InvalidQueryError("from must be earlier than to");
+
+  const limit = query.limit ?? INCIDENT_LIST_DEFAULT_LIMIT;
+  const fetched = await deps.storage.listIncidents({
+    node: query.node,
+    from,
+    to,
+    beforeId: query.beforeId,
+    limit: limit + 1,
+  });
+  const incidents = fetched.slice(0, limit);
+  return {
+    incidents,
+    from,
+    to,
+    nextBeforeId:
+      fetched.length > limit ? (incidents.at(-1)?.id ?? null) : null,
+  };
+}
+
+export function getIncident(
+  deps: ApiDeps,
+  id: number,
+  query: IncidentEventsQuery,
+): Promise<IncidentDetailResponse | undefined> {
+  return deps.storage.getIncident(id, {
+    afterEventId: query.afterEventId,
+    limit: query.limit ?? INCIDENT_EVENTS_DEFAULT_LIMIT,
+  });
 }
 
 export async function getState(deps: ApiDeps): Promise<StateResponse> {

@@ -1,0 +1,208 @@
+# Incident journal API
+
+These routes use the collector's existing bearer token. They work against
+the recorded journal; they do not trigger probes. For example:
+
+```sh
+BASE=http://127.0.0.1:31556
+curl -H "Authorization: Bearer $EPHOR_TOKEN" "$BASE/api/incidents?node=gateway"
+```
+
+The three operations are deliberately separate: the list needs one row
+per episode, the detail needs a timeline, and marking events read changes
+state. The endpoint return types and input schemas live in
+[`core/src/api/incidents.ts`](../packages/core/src/api/incidents.ts).
+
+## `GET /api/incidents`: list episodes
+
+| Query parameter | Meaning |
+| --- | --- |
+| `node` | Exact recorded node name. An old name still works after the node leaves the config. No matching episodes is `200` with an empty array. |
+| `from`, `to` | Unix seconds. `from` is inclusive, `to` exclusive. By default `to` is the server's current second plus one, and `from` is one day before `to`, clamped at the epoch. |
+| `limit` | How many cards to return, `1`–`200`, default `50`. |
+| `beforeId` | Optional cursor: return only incidents with a smaller opening ID. |
+
+The window selects *overlapping episodes*, not only episodes that opened
+inside it. Suppose window `[100, 200)` is selected:
+
+| First seen | Ended | Included? |
+| ---: | ---: | --- |
+| 50 | — | Yes, the problem was still open during the window. |
+| 50 | 99 | No, the episode ended before the window. |
+| 50 | 100 | Yes, the recovery event falls on the first second of the window. |
+| 200 | — | No, that first observation is at the exclusive upper bound. |
+
+The card's state is current when queried; the window does not replay what
+the card looked like at an earlier date. To select a calendar day rather
+than the last 24 hours, the client supplies the two boundaries for that
+day in its time zone, converted to Unix seconds.
+
+Example response to
+`GET /api/incidents?node=gateway&from=1799999100&to=1800000001&limit=1`:
+
+```json
+{
+  "incidents": [
+    {
+      "id": 42,
+      "subject": {
+        "kind": "system",
+        "nodeName": "gateway",
+        "check": {
+          "kind": "threshold",
+          "metric": "system.disk_percent",
+          "threshold": { "warn": 85, "critical": 95, "worseWhen": "above" }
+        }
+      },
+      "state": "open",
+      "firstObservedAt": 1799998900,
+      "endedAt": null,
+      "endReason": null,
+      "lastEventAt": 1799999200,
+      "lastEventId": 103,
+      "readThroughEventId": null,
+      "unread": true,
+      "lastEvent": {
+        "id": 103,
+        "kind": "changed",
+        "observedAt": 1799999200,
+        "assessment": {
+          "state": "breached",
+          "severity": "critical",
+          "evidence": { "kind": "threshold", "value": 96 }
+        }
+      }
+    }
+  ],
+  "from": 1799999100,
+  "to": 1800000001,
+  "nextBeforeId": 42
+}
+```
+
+**Next page:** repeat the filter and the returned `from` and `to`, adding
+`beforeId=42`. `nextBeforeId: null` means there was no additional card at
+the time of the read. Reusing the window matters: otherwise a moving
+default `to` would make each page answer a different question.
+
+**Why sort by opening ID, not last update?** A live update changes
+`lastEventAt`, but not the incident's ID. A card on page two cannot jump
+above the cursor just because a new event was appended. A newly opened
+incident is above an existing cursor; refresh the first page to see it.
+This is pagination of a live list, not a frozen database snapshot across
+HTTP requests.
+
+**Why no N+1?** The list reads the incident and joins at most its *last*
+event in one SQL statement. It does not load the full timeline of each
+card. Loading `limit + 1` rows tells the server whether another page
+exists without a separate total count. See
+[`journal-reader.ts`](../packages/collector/src/storage/journal-reader.ts).
+
+## `GET /api/incidents/:id`: card and events
+
+`id` is a positive incident ID. A valid ID with no such card returns `404`.
+The optional `limit` is `1`–`200`, default `100`. `afterEventId` is an
+exclusive event ID cursor; without it the page starts at the oldest event.
+
+For example, `GET /api/incidents/42?limit=1` returns:
+
+```json
+{
+  "incident": {
+    "id": 42,
+    "subject": {
+      "kind": "system",
+      "nodeName": "gateway",
+      "check": {
+        "kind": "threshold",
+        "metric": "system.disk_percent",
+        "threshold": { "warn": 85, "critical": 95, "worseWhen": "above" }
+      }
+    },
+    "state": "open",
+    "firstObservedAt": 1799998900,
+    "endedAt": null,
+    "endReason": null,
+    "lastEventAt": 1799999200,
+    "lastEventId": 103,
+    "readThroughEventId": null,
+    "unread": true
+  },
+  "events": [
+    {
+      "id": 101,
+      "kind": "opened",
+      "observedAt": 1799998900,
+      "assessment": {
+        "state": "breached",
+        "severity": "warn",
+        "evidence": { "kind": "threshold", "value": 90 }
+      }
+    }
+  ],
+  "nextAfterEventId": 101
+}
+```
+
+Request `/api/incidents/42?afterEventId=101&limit=1` for the next page.
+Events are ordered by ID, not by second: two events can share a timestamp,
+and IDs can skip because other incidents also record events. A cursor past
+the last event returns an empty page, not `404`. The cursor is a position,
+not a request for that specific event. Configuration stops return
+`kind: "observation_stopped"` with a `reason` (`not_monitored` or
+`rule_changed`) instead of a measured `assessment`.
+
+The card and that event page are read in one SQLite read transaction.
+They agree within the response, but a later page may see newly appended
+events. This route does **not** mark anything read: prefetching or retrying
+the request must not consume unread events.
+
+## `POST /api/incidents/:id/read`: advance the read cursor
+
+Send the ID of the last event **actually shown**, not necessarily the
+card's `lastEventId`. For example, after showing event `103`:
+
+```sh
+curl -X POST \
+  -H "Authorization: Bearer $EPHOR_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"throughEventId":103}' \
+  "$BASE/api/incidents/42/read"
+```
+
+If the collector wrote event `104` while that client was rendering, the
+response is:
+
+```json
+{
+  "readThroughEventId": 103,
+  "unread": true
+}
+```
+
+Once event `104` is shown, submitting `104` saves that larger cursor. A
+retry of `103` cannot move it backwards: SQLite sets the cursor to the
+maximum of the stored and submitted IDs. The update also checks that the
+submitted event belongs to this incident. Unknown events and events from
+another card both return `400`; an unknown incident returns `404`.
+In contrast to the detail's pagination cursor, this ID proves which
+events the caller intends to mark read. This operation is safe to retry
+and is unrelated to `ack` notification suppression.
+
+## Errors and limits
+
+| Status | Case |
+| --- | --- |
+| `200` | Successful read or cursor update, including empty result pages. |
+| `400` | Invalid ID, range, page size, unknown GET query or read-body field, or an event not belonging to the incident. |
+| `401` | Missing or incorrect bearer token. Authentication happens before route validation. |
+| `404` | Syntactically valid incident ID not in the database. |
+| `503` | The collector's API is bound but startup is not finished. |
+
+An error uses the existing `{"error":"..."}` shape. URL numbers are whole
+decimal numbers; no empty strings, exponent notation or repeated scalar
+parameters. IDs in the JSON body are numbers rather than strings. Unsafe
+integers beyond JavaScript's exact range are rejected. The GET responses
+use `Cache-Control: no-store` because incident state and read cursors
+change. No journal screen or collector-wide coverage gap API is included
+in this slice.

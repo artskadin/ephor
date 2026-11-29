@@ -1,3 +1,8 @@
+import type {
+  IncidentDetailResponse,
+  IncidentReadResult,
+  IncidentSummary,
+} from "../api/incidents";
 import type { IncidentMonitor, JournalBatch } from "../journal/incidents";
 import type { MetricStatus } from "../state/node-state";
 import type { MetricPoint } from "../types/metrics";
@@ -8,6 +13,19 @@ export interface QueryFilter {
   from?: number | undefined;
   to?: number | undefined;
   limit?: number | undefined;
+}
+
+export interface IncidentListFilter {
+  node?: string | undefined;
+  from: number;
+  to: number;
+  beforeId?: number | undefined;
+  limit: number;
+}
+
+export interface IncidentEventsFilter {
+  afterEventId?: number | undefined;
+  limit: number;
 }
 
 /** A node's problem, known and owned: notifications keep quiet about it. */
@@ -34,6 +52,16 @@ export interface Storage {
     monitors: readonly IncidentMonitor[],
     observedAt: number,
   ): Promise<void>;
+  /** Ordered by opening id, newest first. `limit` is the fetch limit. */
+  listIncidents(filter: IncidentListFilter): Promise<IncidentSummary[]>;
+  getIncident(
+    id: number,
+    filter: IncidentEventsFilter,
+  ): Promise<IncidentDetailResponse | undefined>;
+  markIncidentRead(
+    id: number,
+    throughEventId: number,
+  ): Promise<IncidentReadResult>;
   query(filter: QueryFilter): Promise<MetricPoint[]>;
   latest(node?: string): Promise<MetricPoint[]>;
   prune(olderThanTs: number): Promise<number>;

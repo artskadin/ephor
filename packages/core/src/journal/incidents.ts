@@ -1,6 +1,8 @@
 import type { Threshold } from "../config/schema";
 import type { Verdict } from "../reachability/verdict";
 
+export type ObservationStopReason = "not_monitored" | "rule_changed";
+
 interface EndpointIdentity {
   name: string;
   transport: "tcp" | "https";

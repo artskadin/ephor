@@ -12,6 +12,22 @@ export {
   selectProbeNames,
 } from "./api/check-request";
 export {
+  INCIDENT_DEFAULT_WINDOW_SECONDS,
+  INCIDENT_EVENTS_DEFAULT_LIMIT,
+  INCIDENT_LIST_DEFAULT_LIMIT,
+  type IncidentDetailResponse,
+  type IncidentEvent,
+  type IncidentEventsQuery,
+  IncidentEventsQuerySchema,
+  type IncidentListQuery,
+  IncidentListQuerySchema,
+  type IncidentListResponse,
+  IncidentParamsSchema,
+  type IncidentReadResult,
+  IncidentReadSchema,
+  type IncidentSummary,
+} from "./api/incidents";
+export {
   METRICS_QUERY_DEFAULT_LIMIT,
   METRICS_QUERY_DEFAULT_WINDOW_SECONDS,
   type MetricsQuery,
@@ -60,6 +76,7 @@ export type {
   IncidentObservation,
   IncidentSubject,
   JournalBatch,
+  ObservationStopReason,
 } from "./journal/incidents";
 export type { LogFields, Logger, LogLevel } from "./logging/logger";
 export { createLogger } from "./logging/logger";
@@ -106,6 +123,8 @@ export {
 } from "./state/node-state";
 export type {
   Acknowledgement,
+  IncidentEventsFilter,
+  IncidentListFilter,
   QueryFilter,
   Storage,
 } from "./storage/types";

@@ -30,6 +30,15 @@ class FakeStorage implements Storage {
   async migrate(): Promise<void> {}
   async write(): Promise<void> {}
   async reconcileIncidents(): Promise<void> {}
+  async listIncidents() {
+    return [];
+  }
+  async getIncident() {
+    return undefined;
+  }
+  async markIncidentRead() {
+    return { kind: "unknown_incident" } as const;
+  }
   async query(_filter: QueryFilter): Promise<MetricPoint[]> {
     return [];
   }

@@ -16,8 +16,9 @@ SSH management access and public reachability are separate signals.
 - First release: continuous monitoring with understandable setup and a
   persistent journal for **network and system incidents**, even when
   `watch` is closed. A failed measurement is not a measured outage.
-  The [SQLite writer](docs/incident-journal.md) records episodes; the API,
-  journal screen and collector-wide gaps are separate follow-ups.
+  The [SQLite writer](docs/incident-journal.md) records episodes and the
+  [API](docs/incident-journal-api.md) reads them. The journal screen and
+  collector-wide gaps are separate follow-ups.
 - Active `speed` is desirable, but its value, accuracy and traffic cost
   need a separate assessment before choosing a release. `requestFrom`
   and `config explain` are proposals, not supported features.
@@ -76,8 +77,8 @@ regions:
   configured SSH remote, a no-daemon check runs there, not on the laptop.
   `init`, `init --remote`, `setup-access` and Linux `service
   install|uninstall` exist; remote setup requires a trusted collector.
-- No `node`, `history`, or `events` CLI commands. SQLite metric history
-  and the API do not provide an incident journal.
+- No `node`, `history`, or `events` CLI commands. The incident journal
+  is available through its API, not yet through a terminal screen.
 
 ## Core concepts
 

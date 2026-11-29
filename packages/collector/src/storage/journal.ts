@@ -5,6 +5,7 @@ import type {
   IncidentEvidence,
   IncidentMonitor,
   JournalBatch,
+  ObservationStopReason,
 } from "@ephorate/core";
 
 type EventKind =
@@ -14,7 +15,6 @@ type EventKind =
   | "measurement_resumed"
   | "recovered"
   | "observation_stopped";
-type StopReason = "not_monitored" | "rule_changed";
 
 interface OpenRow {
   id: number;
@@ -122,7 +122,7 @@ function stop(
   database: DatabaseSync,
   id: number,
   observedAt: number,
-  reason: StopReason,
+  reason: ObservationStopReason,
 ): void {
   database
     .prepare(`
@@ -138,7 +138,7 @@ function append(
   id: number | bigint,
   observedAt: number,
   event: EventKind,
-  evidence: IncidentAssessment | { reason: StopReason },
+  evidence: IncidentAssessment | { reason: ObservationStopReason },
 ): void {
   const { lastInsertRowid } = database
     .prepare(`
