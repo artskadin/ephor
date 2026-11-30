@@ -109,6 +109,26 @@ program
     });
   });
 
+const config = program
+  .command("config")
+  .description("Inspect a local collector config");
+
+config
+  .command("explain")
+  .description("Show which probes would run and how, without running them")
+  .argument("[node]", "explain only this node instead of every configured node")
+  .option(...CONFIG_OPTION)
+  .action(
+    async (nodeName: string | undefined, options: { config?: string }) => {
+      const { runConfigExplain } = await import("./commands/config-explain");
+      await runConfigExplain({
+        nodeName,
+        configPath: resolveConfigPath({ flag: options.config }),
+        print: (line) => void process.stdout.write(`${line}\n`),
+      });
+    },
+  );
+
 program
   .command("setup-access")
   .description(

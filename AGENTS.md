@@ -23,7 +23,7 @@ SSH management access and public reachability are separate signals.
   and `watch`.
 - Active `speed` is desirable, but its value, accuracy and traffic cost
   need a separate assessment before choosing a release. `requestFrom`
-  and `config explain` are proposals, not supported features.
+  remains a proposal.
 
 ### Reachability countries
 
@@ -81,6 +81,8 @@ regions:
   install|uninstall` exist; remote setup requires a trusted collector.
 - No standalone `node`, `history`, or `events` CLI commands. The incident
   journal is available inside `watch` and through its API.
+- `config explain [node]` reads the local collector YAML and shows the
+  resolved probe plan. It does not start the collector or contact nodes.
 
 ## Core concepts
 

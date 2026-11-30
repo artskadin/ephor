@@ -1,5 +1,10 @@
 import { readFile } from "node:fs/promises";
-import { parse as parseYaml } from "yaml";
+import {
+  LineCounter,
+  parseDocument,
+  YAMLParseError,
+  type YAMLWarning,
+} from "yaml";
 import type { z } from "zod";
 import type { ProbeDescriptor } from "../types/probe-contract";
 import { buildConfigSchema, type Config, NODE_NAME_FORM } from "./schema";
@@ -51,20 +56,43 @@ export async function loadConfig(
   }
 
   let data: unknown;
+  let warnings: readonly YAMLWarning[];
+  const lineCounter = new LineCounter();
 
   try {
-    data = parseYaml(raw);
+    // Keep structured diagnostics: the parser's warning text can quote YAML.
+    const document = parseDocument(raw, {
+      lineCounter,
+      prettyErrors: false,
+    });
+    if (document.errors[0] !== undefined) throw document.errors[0];
+    data = document.toJS();
+    warnings = document.warnings;
   } catch (cause) {
-    const detail = cause instanceof Error ? cause.message : String(cause);
-
+    const where =
+      cause instanceof YAMLParseError
+        ? yamlLocation(lineCounter, cause.pos[0])
+        : "";
     throw new ConfigError(
-      `Invalid YAML syntax (${path}):\n\n${detail}`,
+      `Invalid YAML syntax (${printable(path)})${where}`,
       path,
-      cause,
+    );
+  }
+
+  for (const warning of warnings) {
+    const where = yamlLocation(lineCounter, warning.pos[0]);
+    process.stderr.write(
+      `warning: YAML ${warning.code} (${printable(path)})${where}\n`,
     );
   }
 
   return parseConfig(data, descriptors, path);
+}
+
+function yamlLocation(lineCounter: LineCounter, offset: number): string {
+  if (offset < 0) return "";
+  const { line, col } = lineCounter.linePos(offset);
+  return ` at line ${line}, column ${col}`;
 }
 
 function formatIssues(error: z.ZodError, data: unknown): string {
