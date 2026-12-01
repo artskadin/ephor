@@ -14,6 +14,7 @@ import { terminalText } from "./journal-text";
 import { JournalView } from "./journal-view";
 import type { Scroll } from "./scroll";
 import { nodeHeights, StatusTable, wrappedHeight } from "./status-table";
+import { terminalStyle } from "./terminal-style";
 import {
   type WatchAction,
   WatchActions,
@@ -147,7 +148,7 @@ function WatchTabs({
   unread: number | undefined;
   colour: boolean;
 }): ReactElement {
-  const accent = colour ? { color: "cyan", bold: true } : {};
+  const accent = terminalStyle("action", colour);
   const badge = unread === undefined ? "unread unknown" : `${unread} unread`;
   return (
     <Text wrap="truncate">
@@ -162,10 +163,10 @@ function WatchTabs({
         <>
           {"  "}
           <Text
-            {...(colour && unread !== undefined
-              ? { backgroundColor: "cyan", color: "black", bold: true }
-              : {})}
-            dimColor={colour && unread === undefined}
+            {...terminalStyle(
+              unread === undefined ? "muted" : "unread",
+              colour,
+            )}
           >
             {` ${badge} `}
           </Text>
@@ -315,7 +316,7 @@ function NodesWatch(
   return (
     <Box flexDirection="column">
       {banner !== undefined && (
-        <Text {...(props.colour ? { color: "yellow", bold: true } : {})}>
+        <Text {...terminalStyle("warning", props.colour)} bold={props.colour}>
           {banner}
         </Text>
       )}
@@ -338,7 +339,7 @@ function NodesWatch(
         </Box>
       )}
       <Box marginTop={1} flexDirection="column">
-        <Text dimColor={props.colour}>
+        <Text {...terminalStyle("muted", props.colour)}>
           {footerText(
             first + 1,
             first + count,

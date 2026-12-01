@@ -2,7 +2,6 @@ import {
   type Acknowledgement,
   type DecisiveCount,
   formatDuration,
-  type MetricSeverity,
   type MetricStatus,
   type MetricView,
   type NodeState,
@@ -13,6 +12,7 @@ import {
 import { Box, Text } from "ink";
 import type { ReactElement } from "react";
 import wrapAnsi from "wrap-ansi";
+import { type TerminalRole, terminalStyle } from "./terminal-style";
 
 interface StatusTableProps {
   state: StateResponse;
@@ -26,7 +26,7 @@ interface Cell {
   text: string;
   ageSeconds?: number | undefined;
   /** Paints the value: a stale `down` is still a red `down`. */
-  severity: MetricSeverity;
+  role?: TerminalRole | undefined;
   /** Paints the age. */
   stale: boolean;
 }
@@ -40,6 +40,7 @@ interface Column {
 
 const NEVER_ARRIVED = "-";
 const GAP = 2;
+const INDENT = " ".repeat(GAP);
 
 // Metric ids are named here and nowhere else in the client.
 const COLUMNS: readonly Column[] = [
@@ -49,7 +50,11 @@ const COLUMNS: readonly Column[] = [
     read: (node) => {
       if (node.endpoints?.length) return reachabilityCell(node, node.endpoints);
       const view = metricView(node, REACHABILITY_VERDICT_METRIC);
-      return view && cellFromView(view, node.reachability ?? "unknown");
+      const verdict = node.reachability ?? "unknown";
+      return (
+        view &&
+        cellFromView(view, verdict, verdict === "ok" && view.status !== "stale")
+      );
     },
   },
   percentColumn("LOAD", "system", "system.load_percent"),
@@ -81,15 +86,14 @@ const COLUMNS: readonly Column[] = [
   },
 ];
 
-type Tint = "yellow" | "red" | "dim";
-
-const TINT_BY_STATUS: Readonly<Record<MetricStatus, Tint | undefined>> = {
-  ok: undefined,
-  warn: "yellow",
-  stale: "yellow",
-  critical: "red",
-  unknown: "dim",
-};
+const ROLE_BY_STATUS: Readonly<Record<MetricStatus, TerminalRole | undefined>> =
+  {
+    ok: undefined,
+    warn: "warning",
+    stale: "warning",
+    critical: "critical",
+    unknown: "muted",
+  };
 
 // Two lines per node, the values and their ages, then its acknowledgement,
 // not dimmed, then one line per reason. `!` before the name survives
@@ -106,8 +110,6 @@ export function StatusTable({
       ? allRows
       : allRows.slice(visible.first, visible.first + visible.count);
   const keys = ["NODE", ...columns.map((column) => column.title)];
-  const tint = (status: MetricStatus): Tint | undefined =>
-    colour ? TINT_BY_STATUS[status] : undefined;
 
   // Clipped at the window's edge: a line the terminal wrapped would be one
   // line to ink and two on screen, and the next frame erases too little.
@@ -120,39 +122,37 @@ export function StatusTable({
         ]}
         widths={widths}
         keys={keys}
+        colour={colour}
       />
       {rows.map((row) => (
         <Box key={row.nodeName} flexDirection="column">
           <Line
-            cells={[
-              { text: row.nameCell.text, tint: tint(row.nameCell.status) },
-              ...row.values.map((cell) => ({
-                text: cell.text,
-                tint: tint(cell.status),
-              })),
-            ]}
+            cells={[row.nameCell, ...row.values]}
             widths={widths}
             keys={keys}
+            colour={colour}
           />
           {row.ages.some((cell) => cell.text !== "") && (
             <Line
-              cells={[
-                { text: "" },
-                ...row.ages.map((cell) => ({
-                  text: cell.text,
-                  tint: tint(cell.status),
-                })),
-              ]}
+              cells={[{ text: "" }, ...row.ages]}
               widths={widths}
               keys={keys}
+              colour={colour}
             />
           )}
           {row.acknowledgement !== undefined && (
             <Text>{indented([row.acknowledgement])}</Text>
           )}
-          {row.reasons.length > 0 && (
-            <Text dimColor={colour}>{indented(row.reasons)}</Text>
-          )}
+          {row.reasons.map((reason, index) => (
+            <Text key={index}>
+              {reason.map(({ text, role }, part) => (
+                <Text key={part} {...terminalStyle(role ?? "muted", colour)}>
+                  {part === 0 ? INDENT : ""}
+                  {text}
+                </Text>
+              ))}
+            </Text>
+          ))}
         </Box>
       ))}
     </Box>
@@ -160,7 +160,7 @@ export function StatusTable({
 }
 
 function indented(lines: readonly string[]): string {
-  return lines.map((line) => `${" ".repeat(GAP)}${line}`).join("\n");
+  return lines.map((line) => `${INDENT}${line}`).join("\n");
 }
 
 // Ink wraps a `Text` with wrap-ansi, `{ trim: false, hard: true }`
@@ -182,7 +182,7 @@ export function nodeHeights(
       height += wrappedHeight(indented([row.acknowledgement]), columns);
     }
     if (row.reasons.length > 0) {
-      height += wrappedHeight(indented(row.reasons), columns);
+      height += wrappedHeight(indented(row.reasons.map(reasonText)), columns);
     }
 
     return { nodeName: row.nodeName, height };
@@ -197,7 +197,7 @@ export function statusTableWidth(state: StateResponse): number {
   const reasonWidth = Math.max(
     0,
     ...rows.flatMap((row) =>
-      [...row.reasons, row.acknowledgement ?? ""].map(
+      [...row.reasons.map(reasonText), row.acknowledgement ?? ""].map(
         (line) => GAP + line.length,
       ),
     ),
@@ -249,9 +249,13 @@ function worstFirst(left: NodeState, right: NodeState): number {
   return left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
 }
 
-interface PaintedCell {
+interface TableCell {
   text: string;
-  tint?: Tint | undefined;
+  role?: TerminalRole | undefined;
+}
+
+function reasonText(parts: readonly TableCell[]): string {
+  return parts.map(({ text }) => text).join("");
 }
 
 // The last cell is not padded, so no line ends in spaces. Cells never
@@ -261,59 +265,41 @@ function Line({
   cells,
   widths,
   keys,
+  colour,
 }: {
-  cells: readonly PaintedCell[];
+  cells: readonly TableCell[];
   widths: readonly number[];
   keys: readonly string[];
+  colour: boolean;
 }): ReactElement {
   return (
     // Not shrunk either: in `watch`'s cut box a squeezed line drew over the
     // one above it.
     <Box flexDirection="row" flexShrink={0}>
-      {cells.map((cell, index) =>
-        index === cells.length - 1 ? (
-          <Box key={keys[index]} flexShrink={0}>
-            <PaintedText {...cell} />
-          </Box>
-        ) : (
-          <Box
-            key={keys[index]}
-            width={widths[index] ?? 0}
-            marginRight={GAP}
-            flexShrink={0}
-          >
-            <PaintedText {...cell} />
-          </Box>
-        ),
-      )}
+      {cells.map(({ text, role }, index) => (
+        <Box
+          key={keys[index]}
+          {...(index < cells.length - 1
+            ? { width: widths[index] ?? 0, marginRight: GAP }
+            : {})}
+          flexShrink={0}
+        >
+          <Text {...terminalStyle(role, colour)} wrap="truncate">
+            {text}
+          </Text>
+        </Box>
+      ))}
     </Box>
-  );
-}
-
-function PaintedText({ text, tint }: PaintedCell): ReactElement {
-  if (tint === undefined) return <Text wrap="truncate">{text}</Text>;
-  if (tint === "dim") {
-    return (
-      <Text dimColor wrap="truncate">
-        {text}
-      </Text>
-    );
-  }
-
-  return (
-    <Text color={tint} wrap="truncate">
-      {text}
-    </Text>
   );
 }
 
 interface Row {
   nodeName: string;
-  nameCell: { text: string; status: MetricStatus };
-  values: { text: string; status: MetricStatus }[];
-  ages: { text: string; status: MetricStatus }[];
+  nameCell: TableCell;
+  values: TableCell[];
+  ages: TableCell[];
   acknowledgement?: string;
-  reasons: string[];
+  reasons: TableCell[][];
 }
 
 // The value line is painted by what the value says, the age line by its
@@ -331,22 +317,23 @@ function buildRow(
     nodeName: node.name,
     nameCell: {
       text: `${node.status === "ok" ? "" : "! "}${node.name}`,
-      status: node.status,
+      role: node.status === "unknown" ? undefined : ROLE_BY_STATUS[node.status],
     },
     values: cells.map((cell) =>
-      cell
-        ? { text: cell.text, status: cell.severity }
-        : { text: NEVER_ARRIVED, status: "ok" },
+      cell ? { text: cell.text, role: cell.role } : { text: NEVER_ARRIVED },
     ),
     ages: cells.map((cell) =>
       cell?.ageSeconds !== undefined
         ? {
-            text: formatDuration(cell.ageSeconds),
-            status: cell.stale ? "stale" : "ok",
+            text: `${cell.stale ? "stale " : ""}${formatDuration(cell.ageSeconds)}`,
+            role: cell.stale ? "warning" : "muted",
           }
-        : { text: "", status: "ok" },
+        : { text: "" },
     ),
-    reasons: [...node.reasons, ...(node.endpoints ?? []).map(endpointText)],
+    reasons: [
+      ...node.reasons.map((text) => [{ text }]),
+      ...(node.endpoints ?? []).map(endpointReason),
+    ],
   };
   if (node.acknowledged !== undefined) {
     row.acknowledgement = acknowledgementText(node.acknowledged, now);
@@ -360,39 +347,39 @@ function reachabilityCell(
   endpoints: NonNullable<NodeState["endpoints"]>,
 ): Cell {
   if (endpoints.every(({ transport }) => transport === "udp")) {
-    return { text: "not measured", severity: "unknown", stale: false };
+    return { text: "not measured", role: "muted", stale: false };
   }
   const verdict = node.reachability ?? "unknown";
-  const ageSeconds = endpoints.flatMap((endpoint) =>
-    endpoint.verdict === null ||
-    endpoint.ageSeconds === undefined ||
-    endpoint.status === "stale"
-      ? []
-      : [endpoint.ageSeconds],
+  const measured = endpoints.filter(({ verdict }) => verdict !== null);
+  const fresh = measured.filter(({ status }) => status !== "stale");
+  const ages = (fresh.length > 0 ? fresh : measured).flatMap(
+    ({ ageSeconds }) => (ageSeconds === undefined ? [] : [ageSeconds]),
   );
   return {
     text: verdict,
-    ageSeconds: ageSeconds.length > 0 ? Math.max(...ageSeconds) : undefined,
-    severity:
+    ageSeconds: ages.length > 0 ? Math.max(...ages) : undefined,
+    role:
       verdict === "down" || verdict === "blocked"
         ? "critical"
         : verdict === "partial"
-          ? "warn"
-          : verdict,
-    stale: false,
+          ? "warning"
+          : verdict === "ok"
+            ? "success"
+            : "muted",
+    stale: fresh.length === 0 && measured.length > 0,
   };
 }
 
-function endpointText(
+function endpointReason(
   endpoint: NonNullable<NodeState["endpoints"]>[number],
-): string {
+): TableCell[] {
   const method = endpoint.transport.toUpperCase();
   const label = `${endpoint.name} · ${method} ${endpoint.destination}`;
   const coverage = coverageText(endpoint.attemptRegions ?? []);
   const attempt = coverage === "" ? "" : ` (${coverage})`;
   if (endpoint.verdict === null) {
     const detail = endpoint.error ?? endpoint.reason ?? "no measurement yet";
-    return `${label} · not measured: ${detail}${attempt}`;
+    return [{ text: `${label} · not measured: ${detail}${attempt}` }];
   }
 
   const evidence = coverageText(endpoint.regions);
@@ -404,7 +391,15 @@ function endpointText(
     endpoint.error === undefined
       ? ""
       : `; latest attempt failed: ${endpoint.error}${attempt}`;
-  return `${label} · ${endpoint.verdict}${endpoint.status === "stale" ? " (stale)" : ""}: ${result}${failure}`;
+  const suffix = `${endpoint.status === "stale" ? " (stale)" : ""}: ${result}${failure}`;
+  if (endpoint.verdict === "down" || endpoint.verdict === "blocked") {
+    return [
+      { text: `${label} · ` },
+      { text: endpoint.verdict, role: "critical" },
+      { text: suffix },
+    ];
+  }
+  return [{ text: `${label} · ${endpoint.verdict}${suffix}` }];
 }
 
 function coverageText(countries: readonly DecisiveCount[]): string {
@@ -492,7 +487,7 @@ function trafficCell(
       `↓${mbpsText(rates.received?.value)} ↑${mbpsText(rates.sent?.value)} ` +
       `Mbit/s${fullestPercentText(percents)}`,
     ageSeconds: ages.length > 0 ? Math.max(...ages) : undefined,
-    severity: worse.severity,
+    role: ROLE_BY_STATUS[worse.severity],
     stale: views.some((view) => view.status === "stale"),
   };
 }
@@ -571,11 +566,18 @@ function metricView(node: NodeState, metric: string): MetricView | undefined {
   return node.metrics.find((view) => view.metric === metric);
 }
 
-function cellFromView(view: MetricView, text: string): Cell {
+function cellFromView(
+  view: MetricView,
+  text: string,
+  confirmsSuccess = false,
+): Cell {
   return {
     text,
     ageSeconds: view.ageSeconds,
-    severity: view.severity,
+    role:
+      confirmsSuccess && view.severity === "ok"
+        ? "success"
+        : ROLE_BY_STATUS[view.severity],
     stale: view.status === "stale",
   };
 }

@@ -487,7 +487,14 @@ describe("StatusTable", () => {
       "↓0.3 ↑0.2 Mbit/s",
       "443",
     ]);
-    expect(cells(hector[1])).toEqual(["15m", "5m", "5m", "5m", "5m", "5m"]);
+    expect(cells(hector[1])).toEqual([
+      "stale 15m",
+      "stale 5m",
+      "stale 5m",
+      "stale 5m",
+      "stale 5m",
+      "stale 5m",
+    ]);
     // The old `down` and the disk past its bound are shown, not argued
     // about: the reasons are about the silence, the values speak for
     // themselves, in colour where there is any.
@@ -538,7 +545,7 @@ describe("StatusTable", () => {
       (name) => blockOf(lines, name)[1],
     );
     for (const row of ageLines) {
-      for (const cell of (row ?? "").matchAll(/\S+/g)) {
+      for (const cell of (row ?? "").matchAll(/\S+(?: \S+)*/g)) {
         expect(starts).toContain(cell.index);
       }
     }
@@ -573,15 +580,21 @@ describe("StatusTable", () => {
     const colouredLines = coloured.split("\n");
 
     const block = (name: string) => blockOf(colouredLines, name);
-    expect(block("achilles").join("\n")).not.toContain("\u001b");
+    const achilles = block("achilles");
+    expect(spans(achilles[0])).toEqual([["32", "ok"]]);
+    expect(spans(achilles[1])).toEqual([
+      ["2", "1m"],
+      ...Array.from({ length: 5 }, () => ["2", "30s"]),
+    ]);
     // A fresh problem: the name and the value in the tint of the problem,
-    // the age plain — it is not the age that is wrong.
+    // the fresh ages muted — it is not the age that is wrong.
     const antilochus = block("antilochus");
     expect(spans(antilochus[0])).toEqual([
       ["33", "! antilochus"],
+      ["32", "ok"],
       ["33", "missing 443"],
     ]);
-    expect(antilochus[1]).not.toContain("\u001b");
+    expect(spans(antilochus[1])).toEqual(spans(achilles[1]));
     expect(spans(antilochus[2])).toEqual([
       ["2", "  system.ports reports a problem"],
     ]);
@@ -590,7 +603,7 @@ describe("StatusTable", () => {
       ["31", "! german"],
       ["31", "down"],
     ]);
-    expect(german[1]).not.toContain("\u001b");
+    expect(spans(german[1])).toEqual([["2", "2m"]]);
     // Stale: the name says the node went quiet, each value keeps the tint
     // of what it said — `down` and a disk past its critical bound red, the
     // rest plain — and every stale age is yellow: how old, not how bad.
@@ -601,14 +614,10 @@ describe("StatusTable", () => {
       ["31", "96%"],
     ]);
     expect(spans(hector[1])).toEqual([
-      ["33", "15m"],
-      ["33", "5m"],
-      ["33", "5m"],
-      ["33", "5m"],
-      ["33", "5m"],
-      ["33", "5m"],
+      ["33", "stale 15m"],
+      ...Array.from({ length: 5 }, () => ["33", "stale 5m"]),
     ]);
-    expect(spans(block("patroclus")[0])).toEqual([["2", "! patroclus"]]);
+    expect(spans(block("patroclus")[0])).toEqual([]);
     // The escape codes are the only difference: the columns line up the
     // same, and stripping them gives the plain table back.
     expect(stripped(coloured)).toBe(plain);
@@ -653,6 +662,66 @@ describe("StatusTable", () => {
 });
 
 describe("StatusTable in a window narrower than the table", () => {
+  const staleEndpoint: StateResponse = {
+    now: NOW,
+    nodes: [
+      {
+        name: "gateway",
+        status: "stale",
+        reachability: "unknown",
+        probes: ["reachability"],
+        metrics: [],
+        reasons: [],
+        endpoints: [
+          {
+            name: "vpn",
+            transport: "tcp",
+            destination: "203.0.113.10:443",
+            verdict: "down",
+            status: "stale",
+            ageSeconds: 900,
+            regions: [],
+          },
+        ],
+      },
+    ],
+  };
+
+  it("colours only the last measured failure in the details of a stale endpoint", () => {
+    const colour = frame(staleEndpoint, true);
+    const plain = frame(staleEndpoint, false);
+    const block = blockOf(colour.split("\n"), "gateway");
+
+    expect(cells(stripped(block[0] ?? ""))).toEqual(["! gateway", "unknown"]);
+    expect(spans(block[1])).toEqual([["33", "stale 15m"]]);
+    expect(spans(block[2])).toEqual([
+      ["2", "  vpn · TCP 203.0.113.10:443 · "],
+      ["31", "down"],
+      ["2", " (stale): no regional result"],
+    ]);
+    expect(stripped(colour)).toBe(plain);
+  });
+
+  it("keeps a stale marker in a narrow cell without changing the displayed verdict", async () => {
+    const width = 17;
+    const plain = await frameOf(
+      <StatusTable state={staleEndpoint} colour={false} />,
+      width,
+    );
+    const colour = await frameOf(
+      <StatusTable state={staleEndpoint} colour />,
+      width,
+    );
+    const rows = plain.split("\n");
+    expect(rows[1]).toMatch(/unknow$/);
+    expect(rows[2]?.trim()).toBe("stale");
+    expect(
+      stripped(colour)
+        .split("\n")
+        .map((line) => line.trimEnd()),
+    ).toEqual(rows);
+  });
+
   // `watch` draws at the window's width: cells must neither shrink nor
   // wrap, or the header stacks letter by letter; the right edge is cut.
   it("keeps every line on one row, cut at the window's edge", async () => {
@@ -891,8 +960,8 @@ describe("StatusTable's TRAFFIC column", () => {
     const stale = [...withTraffic({ value: 1347 }, { value: 9 }), percent(300)];
 
     expect(trafficText(fresh)).toBe("↓1347 ↑9.0 Mbit/s ↓135%");
-    expect(trafficColumn(stale).age).toBe("5m");
-    expect(trafficColumn(stale).ageTints).toContainEqual(["33", "5m"]);
+    expect(trafficColumn(stale).age).toBe("stale 5m");
+    expect(trafficColumn(stale).ageTints).toContainEqual(["33", "stale 5m"]);
   });
 
   it("ages by the older side, stale when either is", () => {
@@ -904,9 +973,9 @@ describe("StatusTable's TRAFFIC column", () => {
     );
 
     expect(olderSent.age).toBe("1m");
-    expect(olderSent.ageTints).toEqual([]);
-    expect(staleSent.age).toBe("5m");
-    expect(staleSent.ageTints).toContainEqual(["33", "5m"]);
+    expect(olderSent.ageTints).toContainEqual(["2", "1m"]);
+    expect(staleSent.age).toBe("stale 5m");
+    expect(staleSent.ageTints).toContainEqual(["33", "stale 5m"]);
   });
 });
 

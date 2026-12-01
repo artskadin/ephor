@@ -11,6 +11,12 @@ unknown; the snapshot stays visible until a successful poll replaces it.
 `No nodes enabled` describes a successful answer with an empty inventory.
 A Journal error is reported separately from the Nodes state.
 
+The line below each node's values shows how old the measurements are.
+An age such as `stale 5m` marks a measurement that is too old to be
+current, even in `--plain`. The same table is used by `status` and
+`check`. A green `ok` in `REACH` summarizes confirmed reachability of the
+configured public endpoints; it does not confirm a working VPN tunnel.
+
 | Key | Journal list |
 | --- | --- |
 | `↑` / `↓` or `k` / `j` | Select a card. Moving past the loaded cards fetches an older page. |

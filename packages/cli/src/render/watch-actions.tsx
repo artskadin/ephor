@@ -1,6 +1,7 @@
 import { Box, Text } from "ink";
 import type { ReactElement } from "react";
 import { wrappedHeight } from "./status-table";
+import { terminalStyle } from "./terminal-style";
 
 export type WatchAction = readonly [key: string, label: string];
 
@@ -36,17 +37,17 @@ export function WatchActions({
   lines: readonly (readonly WatchAction[])[];
   colour: boolean;
 }): ReactElement {
+  const muted = terminalStyle("muted", colour);
+  const action = terminalStyle("action", colour);
   return (
     <Box flexDirection="column">
       {lines.map((line) => (
         <Text key={line[0]?.[0]} wrap="truncate">
           {line.map(([key, label], index) => (
             <Text key={key}>
-              <Text dimColor={colour}>{index === 0 ? "[" : " · ["}</Text>
-              <Text {...(colour ? { color: "cyan", bold: true } : {})}>
-                {key}
-              </Text>
-              <Text dimColor={colour}>{`] ${label}`}</Text>
+              <Text {...muted}>{index === 0 ? "[" : " · ["}</Text>
+              <Text {...action}>{key}</Text>
+              <Text {...muted}>{`] ${label}`}</Text>
             </Text>
           ))}
         </Text>
