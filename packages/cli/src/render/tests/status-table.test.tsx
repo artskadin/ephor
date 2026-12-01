@@ -199,9 +199,15 @@ const FLEET_POINTS: MetricPoint[] = [
  * The last frame ink drew for the table. The library's stream is 100
  * columns wide; the fixtures stay well under that, so nothing wraps.
  */
-function frame(state: StateResponse, colour: boolean): string {
+function frame(
+  state: StateResponse,
+  colour: boolean,
+  details: "full" | "compact" = "full",
+): string {
   return (
-    render(<StatusTable state={state} colour={colour} />).lastFrame() ?? ""
+    render(
+      <StatusTable state={state} colour={colour} details={details} />,
+    ).lastFrame() ?? ""
   );
 }
 
@@ -824,6 +830,146 @@ describe("StatusTable in a window narrower than the table", () => {
     expect(nodeHeights(state, columns)).toEqual([
       { nodeName: "gateway", height: lines.length - 1 },
     ]);
+  });
+});
+
+describe("StatusTable compact details", () => {
+  const observation = {
+    name: "vpn",
+    transport: "tcp",
+    destination: "203.0.113.13:443",
+    verdict: "ok",
+    status: "ok",
+    ageSeconds: 21,
+    regions: [
+      { region: "ru", required: true, method: "tcp", passed: 3, total: 3 },
+      { region: "de", required: false, method: "tcp", passed: 3, total: 3 },
+    ],
+  } satisfies NonNullable<StateResponse["nodes"][number]["endpoints"]>[number];
+
+  it("keeps disk and network problems, without repeating a healthy HTTPS check", () => {
+    const state: StateResponse = {
+      now: NOW,
+      nodes: [
+        {
+          name: "prague",
+          status: "critical",
+          reachability: "blocked",
+          probes: ["system", "reachability"],
+          metrics: [],
+          reasons: [
+            "system.disk_percent is 97, above the critical threshold of 95",
+            "vpn: not reachable from the required regions while the control group answers",
+          ],
+          endpoints: [
+            {
+              ...observation,
+              verdict: "blocked",
+              status: "critical",
+              regions: observation.regions.map((region) =>
+                region.required ? { ...region, passed: 0 } : region,
+              ),
+            },
+            {
+              ...observation,
+              name: "site",
+              transport: "https",
+              destination: "https://status.example.com/",
+            },
+          ],
+        },
+      ],
+    };
+    const compact = frame(state, false, "compact");
+    const full = frame(state, false);
+    expect(compact).toContain("disk · 97% above critical threshold of 95%");
+    expect(compact).toContain(
+      "vpn · TCP 203.0.113.13:443 · blocked · RU 0/3, DE 3/3 (control)",
+    );
+    expect(compact).not.toContain("not reachable from the required regions");
+    expect(compact).not.toContain("https://status.example.com/");
+    expect(full).toContain("https://status.example.com/");
+    expect(full).toContain("ru 0/3 reporting points");
+    expect(nodeHeights(state, 100, "compact")).toEqual([
+      { nodeName: "prague", height: compact.split("\n").length - 1 },
+    ]);
+  });
+
+  it("retains a failed retry, an old result, and incomplete coverage even for nominally ok endpoints", () => {
+    const state: StateResponse = {
+      now: NOW,
+      nodes: [
+        {
+          name: "prague",
+          status: "stale",
+          reachability: "unknown",
+          probes: ["reachability"],
+          metrics: [],
+          reasons: ["retry: measurement failed: timeout"],
+          endpoints: [
+            {
+              ...observation,
+              name: "retry",
+              status: "warn",
+              error: "timeout",
+              attemptRegions: [
+                {
+                  region: "ru",
+                  required: true,
+                  method: "tcp",
+                  passed: 0,
+                  total: 3,
+                  reported: 0,
+                },
+              ],
+            },
+            {
+              ...observation,
+              name: "stale",
+              status: "stale",
+              verdict: "down",
+              ageSeconds: 900,
+            },
+            {
+              ...observation,
+              name: "coverage",
+              regions: [
+                {
+                  region: "ru",
+                  required: true,
+                  method: "tcp",
+                  passed: 3,
+                  total: 3,
+                },
+                {
+                  region: "de",
+                  required: false,
+                  method: "tcp",
+                  passed: 2,
+                  total: 3,
+                  reported: 2,
+                },
+                {
+                  region: "nl",
+                  required: false,
+                  method: "tcp",
+                  passed: 0,
+                  total: 0,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const compact = frame(state, false, "compact").replace(/\s+/g, " ");
+    expect(compact).toContain(
+      "latest attempt failed: timeout (RU: no results (3 selected))",
+    );
+    expect(compact).not.toContain("measurement failed: timeout");
+    expect(compact).toContain("down (stale 15m)");
+    expect(compact).toContain("DE 2/2 (control) (2/3 reported)");
+    expect(compact).toContain("NL (control): no provider points");
   });
 });
 

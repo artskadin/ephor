@@ -1,6 +1,7 @@
 import {
   type Acknowledgement,
   type DecisiveCount,
+  endpointProblemReason,
   formatDuration,
   type MetricStatus,
   type MetricView,
@@ -17,6 +18,7 @@ import type { WatchPalette } from "./watch-theme";
 
 interface StatusTableProps {
   state: StateResponse;
+  details?: DetailsMode;
   /** See `colourEnabled`. */
   colour: boolean;
   palette?: WatchPalette | undefined;
@@ -25,6 +27,9 @@ interface StatusTableProps {
   /** Height of watch's viewport; absent in a one-shot table. */
   height?: number;
 }
+
+type DetailsMode = "full" | "compact";
+type Endpoint = NonNullable<NodeState["endpoints"]>[number];
 
 interface Cell {
   text: string;
@@ -106,13 +111,14 @@ const ROLE_BY_STATUS: Readonly<Record<MetricStatus, TerminalRole | undefined>> =
 // without colour; an acknowledgement changes neither.
 export function StatusTable({
   state,
+  details = "full",
   colour,
   palette,
   visible,
   height,
 }: StatusTableProps): ReactElement {
   // Widths from every node, so scrolling cannot move a column.
-  const { columns, rows: allRows, widths } = layoutTable(state);
+  const { columns, rows: allRows, widths } = layoutTable(state, details);
   const rows =
     visible === undefined
       ? allRows
@@ -198,12 +204,13 @@ export function wrappedHeight(text: string, columns: number): number {
 export function nodeHeights(
   state: StateResponse,
   columns: number,
+  details: DetailsMode = "full",
 ): { nodeName: string; height: number }[] {
   const reasonColumns = Math.max(
     1,
     columns - REASON_INDENT - REASON_MARKER.length,
   );
-  return layoutTable(state).rows.map((row) => {
+  return layoutTable(state, details).rows.map((row) => {
     let height = 1;
     if (row.ages.some((cell) => cell.text !== "")) height += 1;
     if (row.acknowledgement !== undefined) {
@@ -243,13 +250,16 @@ interface Layout {
   widths: number[];
 }
 
-function layoutTable(state: StateResponse): Layout {
+function layoutTable(
+  state: StateResponse,
+  details: DetailsMode = "full",
+): Layout {
   const columns = COLUMNS.filter((column) =>
     state.nodes.some((node) => node.probes.includes(column.probe)),
   );
   const rows = [...state.nodes]
     .sort(worstFirst)
-    .map((node) => buildRow(node, columns, state.now));
+    .map((node) => buildRow(node, columns, state.now, details));
 
   // From the plain text, so colour cannot move a column.
   const widths = [
@@ -340,6 +350,7 @@ function buildRow(
   node: NodeState,
   columns: readonly Column[],
   now: number,
+  details: DetailsMode,
 ): Row {
   const cells = columns.map((column) =>
     node.probes.includes(column.probe) ? column.read(node) : undefined,
@@ -362,10 +373,7 @@ function buildRow(
           }
         : { text: "" },
     ),
-    reasons: [
-      ...node.reasons.map((text) => [{ text }]),
-      ...(node.endpoints ?? []).map(endpointReason),
-    ].map((reason) =>
+    reasons: reasonsFor(node, details).map((reason) =>
       // Tab stops would depend on the terminal column, unlike a space.
       reason.map((part) => ({
         ...part,
@@ -378,6 +386,46 @@ function buildRow(
   }
 
   return row;
+}
+
+function reasonsFor(node: NodeState, details: DetailsMode): TableCell[][] {
+  const endpoints = node.endpoints ?? [];
+  if (details === "full") {
+    return [
+      ...node.reasons.map((text) => [{ text }]),
+      ...endpoints.map((endpoint) => endpointReason(endpoint, details)),
+    ];
+  }
+
+  const displayedEndpoints = endpoints.filter(needsEndpointDetail);
+  const repeatedReasons = new Set(
+    displayedEndpoints.map(endpointProblemReason),
+  );
+  return [
+    ...node.reasons
+      .filter((reason) => !repeatedReasons.has(reason))
+      .map((reason) => [{ text: compactNodeReason(reason) }]),
+    ...displayedEndpoints.map((endpoint) => endpointReason(endpoint, details)),
+  ];
+}
+
+function needsEndpointDetail(endpoint: Endpoint): boolean {
+  return (
+    endpoint.status !== "ok" ||
+    endpoint.verdict !== "ok" ||
+    endpoint.error !== undefined ||
+    endpoint.regions.length === 0 ||
+    endpoint.regions.some(({ total, passed }) => total === 0 || passed < total)
+  );
+}
+
+function compactNodeReason(reason: string): string {
+  const [, value, comparison, severity, bound] =
+    /^system\.disk_percent is (\S+), (above|below) the (warn|critical) threshold of (\S+)$/.exec(
+      reason,
+    ) ?? [];
+  if (value === undefined) return reason;
+  return `disk · ${value}% ${comparison} ${severity === "warn" ? "warning" : severity} threshold of ${bound}%`;
 }
 
 function reachabilityCell(
@@ -408,28 +456,36 @@ function reachabilityCell(
   };
 }
 
-function endpointReason(
-  endpoint: NonNullable<NodeState["endpoints"]>[number],
-): TableCell[] {
+function endpointReason(endpoint: Endpoint, details: DetailsMode): TableCell[] {
   const method = endpoint.transport.toUpperCase();
   const label = `${endpoint.name} · ${method} ${endpoint.destination}`;
-  const coverage = coverageText(endpoint.attemptRegions ?? []);
+  const coverage = coverageText(endpoint.attemptRegions ?? [], details);
   const attempt = coverage === "" ? "" : ` (${coverage})`;
+  const freshness =
+    endpoint.status === "stale"
+      ? details === "compact" && endpoint.ageSeconds !== undefined
+        ? ` (stale ${formatDuration(endpoint.ageSeconds)})`
+        : " (stale)"
+      : "";
   if (endpoint.verdict === null) {
     const detail = endpoint.error ?? endpoint.reason ?? "no measurement yet";
-    return [{ text: `${label} · not measured: ${detail}${attempt}` }];
+    const age = details === "compact" ? freshness : "";
+    return [{ text: `${label} · not measured${age}: ${detail}${attempt}` }];
   }
 
-  const evidence = coverageText(endpoint.regions);
+  const evidence = coverageText(endpoint.regions, details);
   const result =
     evidence === ""
       ? "no regional result"
-      : `${method === "TCP" ? "TCP connections" : "HTTPS successes"}: ${evidence}`;
+      : details === "compact"
+        ? evidence
+        : `${method === "TCP" ? "TCP connections" : "HTTPS successes"}: ${evidence}`;
   const failure =
     endpoint.error === undefined
       ? ""
       : `; latest attempt failed: ${endpoint.error}${attempt}`;
-  const suffix = `${endpoint.status === "stale" ? " (stale)" : ""}: ${result}${failure}`;
+  const separator = details === "compact" ? " · " : ": ";
+  const suffix = `${freshness}${separator}${result}${failure}`;
   if (endpoint.verdict === "down" || endpoint.verdict === "blocked") {
     return [
       { text: `${label} · ` },
@@ -440,15 +496,25 @@ function endpointReason(
   return [{ text: `${label} · ${endpoint.verdict}${suffix}` }];
 }
 
-function coverageText(countries: readonly DecisiveCount[]): string {
+function coverageText(
+  countries: readonly DecisiveCount[],
+  details: DetailsMode,
+): string {
   return countries
     .map(({ region, passed, total, required, reported }) => {
-      const label = `${region}${required ? "" : " (control)"}`;
+      const country = details === "compact" ? region.toUpperCase() : region;
+      const control = required ? "" : " (control)";
+      const label = `${country}${control}`;
       if (total === 0) return `${label}: no provider points`;
-      if (reported === 0)
-        return `${label}: no results from ${total} selected ${total === 1 ? "point" : "points"}`;
+      if (reported === 0) {
+        return details === "compact"
+          ? `${label}: no results (${total} selected)`
+          : `${label}: no results from ${total} selected ${total === 1 ? "point" : "points"}`;
+      }
       const coverage =
         reported === undefined ? "" : ` (${reported}/${total} reported)`;
+      if (details === "compact")
+        return `${country} ${passed}/${reported ?? total}${control}${coverage}`;
       return `${label} ${passed}/${reported ?? total} reporting points${coverage}`;
     })
     .join(", ");

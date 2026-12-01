@@ -128,6 +128,7 @@ export type {
 } from "./state/node-state";
 export {
   buildNodeState,
+  endpointProblemReason,
   exceededThresholdLevel,
   isMetricStatus,
   REACHABILITY_VERDICT_METRIC,

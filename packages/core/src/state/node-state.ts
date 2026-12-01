@@ -324,14 +324,8 @@ function buildNodeStateFor(
   const reachability = measured ? verdict : null;
   for (const state of endpointStates) {
     worsenTo(state.status);
-    if (state.status === "stale") continue;
-    const reason =
-      state.error !== undefined
-        ? `measurement failed: ${state.error}`
-        : state.verdict === null
-          ? undefined
-          : VERDICT_REASON[state.verdict];
-    if (reason !== undefined) reasons.push(`${state.name}: ${reason}`);
+    const reason = endpointProblemReason(state);
+    if (reason !== undefined) reasons.push(reason);
   }
 
   if (measured && verdictView !== undefined) {
@@ -361,6 +355,19 @@ function buildNodeStateFor(
     metrics,
     reasons,
   };
+}
+
+export function endpointProblemReason(
+  endpoint: EndpointState,
+): string | undefined {
+  if (endpoint.status === "stale") return undefined;
+  const reason =
+    endpoint.error !== undefined
+      ? `measurement failed: ${endpoint.error}`
+      : endpoint.verdict === null
+        ? undefined
+        : VERDICT_REASON[endpoint.verdict];
+  return reason === undefined ? undefined : `${endpoint.name}: ${reason}`;
 }
 
 function endpointState(

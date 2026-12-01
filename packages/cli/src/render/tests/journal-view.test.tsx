@@ -157,6 +157,44 @@ async function until(condition: () => boolean): Promise<void> {
 }
 
 describe("watch Journal tab", () => {
+  it("keeps two episodes for one node and omits the repeated recovery label only in the list", async () => {
+    const recovered: IncidentEvent = {
+      id: 8,
+      kind: "recovered",
+      observedAt: JOURNAL_NOW,
+      assessment: {
+        state: "healthy",
+        evidence: { kind: "threshold", value: 44 },
+      },
+    };
+    const terminal = watching({
+      events: [recovered],
+      incidents: async ({ from = 0, to = JOURNAL_NOW + 1 }) => ({
+        from,
+        to,
+        nextBeforeId: null,
+        incidents: [
+          {
+            ...journalCard(42, recovered),
+            state: "recovered",
+            endedAt: JOURNAL_NOW,
+            endReason: "recovery_observed",
+          },
+          journalCard(40),
+        ],
+      }),
+    });
+    const shows = (text: string) =>
+      terminal.lastFrame()?.includes(text) ?? false;
+    terminal.stdin.write("\t");
+    await until(() => shows("Recovered  gateway / disk  44%"));
+    expect(terminal.lastFrame()).toContain("#40  Open  gateway / disk");
+    expect(terminal.lastFrame()).not.toContain("Recovered: 44%");
+    expect(terminal.mark).not.toHaveBeenCalled();
+    terminal.stdin.write("\r");
+    await until(() => shows("Recovered: 44%"));
+  });
+
   it("keeps one unread badge above the healthy fleet and the journal list", async () => {
     const terminal = watching({ ids: [42, 40] });
     const shows = (text: string) =>

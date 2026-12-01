@@ -30,6 +30,10 @@ An age such as `stale 5m` marks a measurement that is too old to be
 current, even in `--plain`. The same table is used by `status` and
 `check`. A green `ok` in `REACH` summarizes confirmed reachability of the
 configured public endpoints; it does not confirm a working VPN tunnel.
+Nodes shows details for endpoint problems, stale measurements, and gaps
+in the reported results. Use `ephor status` to see the full country
+breakdown for every endpoint, including successful ones. In a count
+like `RU 0/3`, the denominator is the number of reporting points.
 
 | Key | Journal list |
 | --- | --- |

@@ -262,7 +262,14 @@ export function JournalView({
       content = cards.slice(first, first + budget).map((card, index) => {
         const cursor = first + index === selected ? ">" : " ";
         const unread = card.unread ? "*" : " ";
-        return `${cursor} ${unread} #${card.id}  ${journalState(card.state)}  ${journalSubject(card.subject)}  ${journalEventText(card.lastEvent, card.subject)}`;
+        const repeatsRecovery =
+          card.state === "recovered" && card.lastEvent.kind === "recovered";
+        const preview = journalEventText(
+          card.lastEvent,
+          card.subject,
+          !repeatsRecovery,
+        );
+        return `${cursor} ${unread} #${card.id}  ${journalState(card.state)}  ${journalSubject(card.subject)}  ${preview}`;
       });
     } else if (list && !loading && !error) {
       content = ["No incidents recorded in this period."];

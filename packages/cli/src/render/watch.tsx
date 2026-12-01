@@ -273,7 +273,7 @@ function NodesWatch(
   const versionWarning = outage
     ? undefined
     : collectorVersionWarning({ remote: props.remote, apiUrl }, state.version);
-  const heights = nodeHeights(state, columns);
+  const heights = nodeHeights(state, columns, "compact");
   const total = heights.length;
   const banner = outage
     ? `${OUTAGE_TITLE[outage.kind]} · showing last snapshot from ${clock(updatedMs)}`
@@ -369,6 +369,7 @@ function NodesWatch(
       ) : (
         <StatusTable
           state={state}
+          details="compact"
           colour={props.colour}
           palette={props.palette}
           visible={{ first, count }}

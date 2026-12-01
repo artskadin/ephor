@@ -73,16 +73,17 @@ export function journalDestination(
 export function journalEventText(
   event: IncidentEvent,
   subject: IncidentSubject,
+  includeKind = true,
 ): string {
-  const state = EVENTS[event.kind];
+  const label = includeKind ? `${EVENTS[event.kind]}: ` : "";
   if (event.kind === "observation_stopped") {
-    return `${state}: ${event.reason === "rule_changed" ? "observation rule changed" : "check no longer monitored"}`;
+    return `${label}${event.reason === "rule_changed" ? "observation rule changed" : "check no longer monitored"}`;
   }
   const { evidence } = event.assessment;
   switch (evidence.kind) {
     case "network":
       return terminalText(
-        `${state}: ${evidence.verdict} · ${countriesText(evidence.countries)}`,
+        `${label}${evidence.verdict} · ${countriesText(evidence.countries)}`,
       );
     case "threshold": {
       const check =
@@ -103,7 +104,7 @@ export function journalEventText(
         bound === undefined
           ? ""
           : ` ${check?.threshold.worseWhen ?? "past"} ${level === "warn" ? "warning" : "critical"} threshold ${bound}${unit}`;
-      return `${state}: ${evidence.value}${unit}${comparison}`;
+      return `${label}${evidence.value}${unit}${comparison}`;
     }
     case "port_audit": {
       const changes = [
@@ -114,14 +115,14 @@ export function journalEventText(
           ? [`extra ${evidence.undeclared.join(", ")}`]
           : []),
       ];
-      return `${state}: ${changes.length ? changes.join("; ") : "ports match configuration"}`;
+      return `${label}${changes.length ? changes.join("; ") : "ports match configuration"}`;
     }
     case "measurement": {
       const reason = (evidence.detail ?? evidence.reason).replaceAll("_", " ");
       const coverage = evidence.countries?.length
         ? ` · ${countriesText(evidence.countries)}`
         : "";
-      return terminalText(`${state}: ${reason}${coverage}`);
+      return terminalText(`${label}${reason}${coverage}`);
     }
   }
 }
