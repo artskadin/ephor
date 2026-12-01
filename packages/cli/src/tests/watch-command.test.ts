@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { IncidentReadState, StateResponse } from "@ephorate/core";
+import chalk from "chalk";
 import { describe, expect, it, vi } from "vitest";
 import { ApiClient, ApiError } from "../api-client";
 import { runWatch } from "../commands/watch";
@@ -12,6 +13,7 @@ import {
   journalEvent,
   journalGapPage,
 } from "./journal-data";
+import { ephor } from "./run-binary";
 import { closedPortUrl, stateOf, TOKEN } from "./test-server";
 
 const ENTER_ALTERNATE_SCREEN = "\u001b[?1049h";
@@ -69,6 +71,15 @@ async function until(condition: () => boolean): Promise<void> {
 }
 
 describe("runWatch", () => {
+  it("rejects an unknown theme before entering the alternate screen", async () => {
+    const result = await ephor(["watch", "--theme", "purple"]);
+    expect(result.code).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toMatch(
+      /--theme.*Allowed choices are dark, light, terminal/,
+    );
+  });
+
   it("refuses a stdout that is not a terminal, pointing at status", async () => {
     await expect(
       runWatch(refusing(false, "http://127.0.0.1:1")),
@@ -139,6 +150,41 @@ describe("runWatch", () => {
 
     expect(terminal.output().endsWith(LEAVE_ALTERNATE_SCREEN)).toBe(true);
   }, 10_000);
+
+  it("repaints a smaller themed viewport without clearing scrollback or relying on erase colours", async () => {
+    const terminal = fakeTerminal(80);
+    terminal.stdout.rows = 32;
+    terminal.stdout.getColorDepth = () => 24;
+    const beforeColour = chalk.level;
+    const state = stateOf();
+    const finished = runWatch({
+      ...refusing(true, "http://127.0.0.1:31556"),
+      source: { apiUrl: "http://127.0.0.1:31556", state: async () => state },
+      stdout: terminal.stdout,
+      stdin: terminal.stdin,
+      colour: true,
+      theme: "light",
+    });
+    const bottom = (rows: number, columns: number) =>
+      `\u001b7\u001b[${rows};1H\u001b[48;2;244;242;235m${" ".repeat(columns)}\u001b[49m\u001b8`;
+    try {
+      await until(() => terminal.output().includes(bottom(32, 80)));
+      const before = terminal.writes.length;
+      terminal.stdout.columns = 64;
+      terminal.stdout.rows = 18;
+      terminal.stdout.emit("resize");
+      await until(() => terminal.output().includes(bottom(18, 64)));
+      const resized = terminal.writes.slice(before).join("");
+      expect(resized).toContain(CLEAR_SCREEN);
+      expect(resized).not.toContain("\u001b[3J");
+      expect(resized).toContain("\u001b[38;2;24;37;34mNo nodes enabled");
+    } finally {
+      terminal.stdin.write("q");
+      await finished;
+    }
+    expect(terminal.output().endsWith(LEAVE_ALTERNATE_SCREEN)).toBe(true);
+    expect(chalk.level).toBe(beforeColour);
+  });
 
   it("quits the screen immediately but waits for shown events from the previous card", async () => {
     const terminal = fakeTerminal(100);

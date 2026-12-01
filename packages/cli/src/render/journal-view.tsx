@@ -12,12 +12,14 @@ import {
   journalTime,
   terminalText,
 } from "./journal-text";
+import { terminalStyle } from "./terminal-style";
 import {
   type WatchAction,
   WatchActions,
   watchActionLines,
 } from "./watch-actions";
 import { moveOf } from "./watch-keys";
+import type { WatchPalette } from "./watch-theme";
 
 interface JournalProps {
   journal: JournalStore;
@@ -26,6 +28,7 @@ interface JournalProps {
   rows: number;
   afterFrame?: (() => Promise<void>) | undefined;
   colour: boolean;
+  palette?: WatchPalette | undefined;
   pane: "list" | "detail";
   focused: boolean;
   onQuit: () => void;
@@ -38,11 +41,13 @@ export function JournalView({
   rows,
   afterFrame,
   colour,
+  palette,
   pane,
   focused,
   onQuit,
 }: JournalProps): ReactElement {
   const { period, node, list, coverage } = snapshot;
+  const textStyle = terminalStyle(undefined, colour, palette);
   const detail = pane === "detail" ? snapshot.detail : undefined;
   const browsingGaps = pane === "list" && coverage.open;
   const draft = pane === "list" ? snapshot.draft : undefined;
@@ -267,14 +272,14 @@ export function JournalView({
   return (
     <Box flexDirection="column">
       {top.map((text, index) => (
-        <Text key={`top-${index}`} wrap="truncate">
+        <Text key={`top-${index}`} {...textStyle} wrap="truncate">
           {text}
         </Text>
       ))}
       {content.length > 0 && (
         <Box flexDirection="column" marginTop={contentMargin}>
           {content.map((text, index) => (
-            <Text key={`row-${index}`} wrap="truncate">
+            <Text key={`row-${index}`} {...textStyle} wrap="truncate">
               {text}
             </Text>
           ))}
@@ -286,7 +291,7 @@ export function JournalView({
             content.length > 0 || draft !== undefined ? actionsMargin : 0
           }
         >
-          <WatchActions lines={help} colour={colour} />
+          <WatchActions lines={help} colour={colour} palette={palette} />
         </Box>
       )}
     </Box>

@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+import chalk, { supportsColor } from "chalk";
 import { render } from "ink";
 import { UsageError } from "../exit-code";
 import type { Notify } from "../notify/desktop-notifier";
@@ -7,12 +9,14 @@ import { terminalText } from "../render/journal-text";
 import { Scroll } from "../render/scroll";
 import { Watch } from "../render/watch";
 import { type WatchSource, WatchStore } from "../render/watch-store";
+import { type WatchTheme, watchPalette } from "../render/watch-theme";
 
 interface WatchOptions {
   source: WatchSource;
   journalSource?: JournalSource;
   intervalMs: number;
   colour: boolean;
+  theme?: WatchTheme | undefined;
   stdout: NodeJS.WriteStream;
   stdin: NodeJS.ReadStream;
   /** Both streams: ink's key handling puts stdin into raw mode. */
@@ -27,6 +31,7 @@ interface WatchOptions {
 const ENTER_ALTERNATE_SCREEN = "\u001b[?1049h\u001b[H\u001b[?25l";
 const LEAVE_ALTERNATE_SCREEN = "\u001b[?25h\u001b[?1049l";
 const CLEAR_SCREEN = "\u001b[2J\u001b[H";
+const CLEAR_SCROLLBACK = "\u001b[3J";
 
 /** A drag sends a burst of resizes; one redraw after the last is enough. */
 const RESIZE_SETTLE_MS = 100;
@@ -46,6 +51,12 @@ export async function runWatch(options: WatchOptions): Promise<void> {
   }
 
   const { stdout, stdin } = options;
+  const coloursAllowed = options.colour && process.env.TERM !== "dumb";
+  const colourLevel = supportsColor ? supportsColor.level : 0;
+  const hasTrueColour =
+    coloursAllowed && (colourLevel === 3 || stdout.getColorDepth?.() === 24);
+  const palette = watchPalette(options.theme, hasTrueColour);
+  const colour = coloursAllowed && (colourLevel > 0 || palette !== undefined);
   const store = new WatchStore({
     source: options.source,
     initial: await options.source.state(),
@@ -64,27 +75,59 @@ export async function runWatch(options: WatchOptions): Promise<void> {
   let instance: ReturnType<typeof render> | undefined;
 
   const mount = () => {
+    const { rows, columns } = stdout;
+    const hasCurrentSize = () =>
+      stdout.rows === rows && stdout.columns === columns;
+    const guardRow =
+      palette !== undefined && rows > 1 && columns > 0
+        ? `\u001b7\u001b[${rows};1H${chalk.bgHex(palette.background)(" ".repeat(columns))}\u001b8`
+        : undefined;
+    let paintingGuardRow = false;
+    const paintGuardRow = () => {
+      if (guardRow === undefined || paintingGuardRow) return;
+      paintingGuardRow = true;
+      // Paint spaces instead of relying on the terminal's erase colour.
+      // No newline or printable character follows the last cell.
+      void Promise.resolve()
+        .then(async () => {
+          if (instance !== mounted) return;
+          await mounted.waitUntilRenderFlush();
+          if (instance === mounted && hasCurrentSize()) stdout.write(guardRow);
+        })
+        .catch(() => {})
+        .finally(() => {
+          paintingGuardRow = false;
+        });
+    };
     const mounted = render(
       <Watch
         store={store}
         journal={journal}
         apiUrl={options.source.apiUrl}
         remote={options.source.remote}
-        colour={options.colour}
+        colour={colour}
+        palette={palette}
         notifyOn={options.notify ? options.notifyOn : undefined}
         scroll={scroll}
-        columns={stdout.columns}
-        rows={stdout.rows}
-        afterFrame={() => instance?.waitUntilRenderFlush() ?? Promise.resolve()}
+        columns={columns}
+        rows={rows}
+        afterFrame={async () => {
+          await mounted.waitUntilRenderFlush();
+          if (instance !== mounted || !hasCurrentSize())
+            throw new Error(
+              "The incident frame was replaced during resize or exit",
+            );
+        }}
         onQuit={quit}
       />,
       {
-        stdout,
+        stdout: viewportOutput(stdout, columns, rows),
         stdin,
         patchConsole: false,
         exitOnCtrlC: false,
         // Ink goes silent under `CI=true`; the terminal check above is ours.
         interactive: true,
+        ...(guardRow === undefined ? {} : { onRender: paintGuardRow }),
       },
     );
 
@@ -114,8 +157,11 @@ export async function runWatch(options: WatchOptions): Promise<void> {
     }, RESIZE_SETTLE_MS);
   };
 
+  const previousColourLevel = chalk.level;
   let readError: string | undefined;
   try {
+    // Ink uses this Chalk instance, whose detector misses COLORTERM=24bit.
+    if (palette !== undefined) chalk.level = 3;
     stdout.write(ENTER_ALTERNATE_SCREEN);
     instance = mount();
     stdout.on("resize", redraw);
@@ -129,9 +175,35 @@ export async function runWatch(options: WatchOptions): Promise<void> {
     clearTimeout(settling);
     stdout.off("resize", redraw);
     for (const signal of STOP_SIGNALS) process.off(signal, quit);
-    instance?.unmount();
+    const mounted = instance;
+    instance = undefined;
+    mounted?.unmount();
     stdout.write(LEAVE_ALTERNATE_SCREEN);
+    if (palette !== undefined) chalk.level = previousColourLevel;
     readError = await savingReads;
   }
   if (readError !== undefined) throw new UsageError(terminalText(readError));
+}
+
+function viewportOutput(
+  stdout: NodeJS.WriteStream,
+  columns: number,
+  rows: number,
+): NodeJS.WriteStream {
+  // Ink sees stable dimensions and never receives the real resize event.
+  // Writes from the old mount are discarded while the window settles.
+  return Object.assign(new EventEmitter(), {
+    isTTY: stdout.isTTY,
+    columns,
+    rows,
+    writableLength: 0,
+    write(text: string, callback?: (error?: Error | null) => void): boolean {
+      if (stdout.columns !== columns || stdout.rows !== rows) {
+        callback?.();
+        return true;
+      }
+      // Ink's full-frame clear may include scrollback on very small screens.
+      return stdout.write(text.replaceAll(CLEAR_SCROLLBACK, ""), callback);
+    },
+  }) as unknown as NodeJS.WriteStream;
 }

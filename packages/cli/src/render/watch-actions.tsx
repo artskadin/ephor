@@ -2,6 +2,7 @@ import { Box, Text } from "ink";
 import type { ReactElement } from "react";
 import { wrappedHeight } from "./status-table";
 import { terminalStyle } from "./terminal-style";
+import type { WatchPalette } from "./watch-theme";
 
 export type WatchAction = readonly [key: string, label: string];
 
@@ -33,12 +34,14 @@ export function watchActionLines(
 export function WatchActions({
   lines,
   colour,
+  palette,
 }: {
   lines: readonly (readonly WatchAction[])[];
   colour: boolean;
+  palette?: WatchPalette | undefined;
 }): ReactElement {
-  const muted = terminalStyle("muted", colour);
-  const action = terminalStyle("action", colour);
+  const muted = terminalStyle("muted", colour, palette);
+  const action = terminalStyle("action", colour, palette);
   return (
     <Box flexDirection="column">
       {lines.map((line) => (

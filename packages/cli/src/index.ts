@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { createLogger, type Logger } from "@ephorate/core";
-import { Command, CommanderError } from "commander";
+import { Command, CommanderError, Option } from "commander";
 import { ApiClient, ApiError } from "./api-client";
 import { cliFilePath, readCliFile } from "./cli-file";
 import { ClientConfigError, collectorSourceFrom } from "./client-config";
@@ -15,6 +15,7 @@ import {
 } from "./probe-selection";
 import { RemoteCollector } from "./remote-collector";
 import { colourEnabled } from "./render/colour-mode";
+import { WATCH_THEMES, type WatchTheme } from "./render/watch-theme";
 import { findToken, tokenPath } from "./token";
 import { VERSION } from "./version";
 
@@ -333,6 +334,12 @@ program
     "5",
   )
   .option("--plain", "no colour, whatever the terminal")
+  .addOption(
+    new Option(
+      "--theme <theme>",
+      "theme for the interactive screen (default: dark with true colour, otherwise terminal)",
+    ).choices(WATCH_THEMES),
+  )
   .option("--no-notify", "no desktop notification when a node's status changes")
   .option(
     "--notify-on <level>",
@@ -343,6 +350,7 @@ program
     async (options: {
       interval: string;
       plain?: boolean;
+      theme?: WatchTheme;
       notify: boolean;
       notifyOn: string;
     }) => {
@@ -364,6 +372,7 @@ program
         source,
         journalSource: source,
         intervalMs: intervalFrom(options.interval) * 1000,
+        theme: options.theme,
         colour: colourEnabled({
           plain: options.plain ?? false,
           isTerminal: Boolean(process.stdout.isTTY),

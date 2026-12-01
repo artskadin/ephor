@@ -11,6 +11,20 @@ unknown; the snapshot stays visible until a successful poll replaces it.
 `No nodes enabled` describes a successful answer with an empty inventory.
 A Journal error is reported separately from the Nodes state.
 
+## Themes
+
+`ephor watch --theme dark`, `--theme light`, and `--theme terminal`
+select Graphite, Limestone, and the terminal's own colours. By default,
+`watch` uses Graphite when the terminal reports true colour. Both
+branded themes fall back to the terminal palette on limited-colour
+terminals. `--plain` and a non-empty `NO_COLOR` always win.
+
+The branded background only applies inside the alternate screen that
+`watch` opens; leaving `watch` restores the previous terminal screen.
+`status` and `check` keep using the terminal palette.
+
+## Reading the node table
+
 The line below each node's values shows how old the measurements are.
 An age such as `stale 5m` marks a measurement that is too old to be
 current, even in `--plain`. The same table is used by `status` and

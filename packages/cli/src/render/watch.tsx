@@ -22,6 +22,7 @@ import {
 } from "./watch-actions";
 import { moveOf } from "./watch-keys";
 import type { WatchStore } from "./watch-store";
+import type { WatchPalette } from "./watch-theme";
 
 interface WatchProps {
   store: WatchStore;
@@ -30,6 +31,7 @@ interface WatchProps {
   /** The ssh host of a collector elsewhere, named when its ephor differs. */
   remote?: string | undefined;
   colour: boolean;
+  palette?: WatchPalette | undefined;
   /** Said in the footer unless it is the default, so silence is explained. */
   notifyOn: NotifyLevel | undefined;
   /** Outlives a remount, so a resize keeps the place. */
@@ -52,10 +54,23 @@ const OUTAGE_TITLE = {
 } as const;
 
 export function Watch(props: WatchProps): ReactElement {
-  return props.journal === undefined ? (
-    <NodesWatch {...props} />
-  ) : (
-    <TabbedWatch {...props} journal={props.journal} />
+  const content =
+    props.journal === undefined ? (
+      <NodesWatch {...props} />
+    ) : (
+      <TabbedWatch {...props} journal={props.journal} />
+    );
+  if (props.palette === undefined) return content;
+
+  return (
+    <Box
+      flexDirection="column"
+      height={Math.max(1, props.rows - 1)}
+      backgroundColor={props.palette.background}
+      overflow="hidden"
+    >
+      {content}
+    </Box>
   );
 }
 
@@ -78,6 +93,7 @@ function TabbedWatch(
   const readError = modal ? undefined : snapshot.readError;
   const unread = snapshot.unreadCount;
   const canOpenUnread = unread !== undefined && unread > 0;
+  const textStyle = terminalStyle(undefined, props.colour, props.palette);
   const tabMargin = props.rows >= 6 ? 1 : 0;
   const contentRows = props.rows - 1 - tabMargin;
   const queueFeedback = modal
@@ -96,6 +112,7 @@ function TabbedWatch(
         journalActive={snapshot.active}
         unread={unread}
         colour={props.colour}
+        palette={props.palette}
       />
       <Box flexDirection="column" marginTop={tabMargin}>
         {snapshot.active ? (
@@ -110,10 +127,14 @@ function TabbedWatch(
         ) : (
           <>
             {queueFeedback !== undefined && (
-              <Text wrap="truncate">{queueFeedback}</Text>
+              <Text {...textStyle} wrap="truncate">
+                {queueFeedback}
+              </Text>
             )}
             {readError !== undefined && (
-              <Text wrap="truncate">{terminalText(readError)}</Text>
+              <Text {...textStyle} wrap="truncate">
+                {terminalText(readError)}
+              </Text>
             )}
             <NodesWatch
               {...props}
@@ -143,20 +164,23 @@ function WatchTabs({
   journalActive,
   unread,
   colour,
+  palette,
 }: {
   journalActive: boolean;
   unread: number | undefined;
   colour: boolean;
+  palette: WatchPalette | undefined;
 }): ReactElement {
-  const accent = terminalStyle("action", colour);
+  const accent = terminalStyle("action", colour, palette);
+  const text = terminalStyle(undefined, colour, palette);
   const badge = unread === undefined ? "unread unknown" : `${unread} unread`;
   return (
     <Text wrap="truncate">
-      <Text {...(journalActive ? {} : accent)}>
+      <Text {...(journalActive ? text : accent)}>
         {journalActive ? "Nodes" : "[Nodes]"}
       </Text>
       {"  "}
-      <Text {...(journalActive ? accent : {})}>
+      <Text {...(journalActive ? accent : text)}>
         {journalActive ? "[Journal]" : "Journal"}
       </Text>
       {unread !== 0 && (
@@ -166,6 +190,7 @@ function WatchTabs({
             {...terminalStyle(
               unread === undefined ? "muted" : "unread",
               colour,
+              palette,
             )}
           >
             {` ${badge} `}
@@ -188,10 +213,7 @@ function IncidentOverlay(
   const height = Math.max(1, props.rows - top - 1);
   const framed = height >= 8 && width >= 24;
   const edges = framed ? 2 : 0;
-  // Paint spaces first: the dialog is opaque in --plain too, without ANSI.
-  const backdrop = Array.from({ length: height }, () => " ".repeat(width)).join(
-    "\n",
-  );
+  const palette = props.palette;
   return (
     <Box
       position="absolute"
@@ -201,7 +223,12 @@ function IncidentOverlay(
       height={height}
       overflow="hidden"
     >
-      <Text wrap="truncate">{backdrop}</Text>
+      {palette === undefined && (
+        // Paint spaces first: the dialog is opaque in --plain too.
+        <Text wrap="truncate">
+          {Array.from({ length: height }, () => " ".repeat(width)).join("\n")}
+        </Text>
+      )}
       <Box
         position="absolute"
         top={0}
@@ -209,6 +236,13 @@ function IncidentOverlay(
         width={width}
         height={height}
         borderStyle={framed ? "single" : undefined}
+        backgroundColor={palette?.background}
+        {...(palette === undefined
+          ? {}
+          : {
+              borderColor: palette.colours.muted,
+              borderBackgroundColor: palette.background,
+            })}
         flexDirection="column"
         overflow="hidden"
       >
@@ -316,26 +350,33 @@ function NodesWatch(
   return (
     <Box flexDirection="column">
       {banner !== undefined && (
-        <Text {...terminalStyle("warning", props.colour)} bold={props.colour}>
+        <Text
+          {...terminalStyle("warning", props.colour, props.palette)}
+          bold={props.colour}
+        >
           {banner}
         </Text>
       )}
       {/* Cut at the budget: a node taller than the window is drawn alone,
           and the frame must still stay below the window's height. */}
       {total === 0 ? (
-        <Text wrap="truncate">
+        <Text
+          {...terminalStyle(undefined, props.colour, props.palette)}
+          wrap="truncate"
+        >
           {outage ? "No nodes in last snapshot" : "No nodes enabled"}
         </Text>
       ) : (
         <StatusTable
           state={state}
           colour={props.colour}
+          palette={props.palette}
           visible={{ first, count }}
           height={1 + Math.min(drawnHeight, Math.max(0, fleet.budget))}
         />
       )}
       <Box marginTop={1} flexDirection="column">
-        <Text {...terminalStyle("muted", props.colour)}>
+        <Text {...terminalStyle("muted", props.colour, props.palette)}>
           {footerText(
             first + 1,
             first + count,
@@ -344,7 +385,11 @@ function NodesWatch(
             tail,
           )}
         </Text>
-        <WatchActions lines={actionLines} colour={props.colour} />
+        <WatchActions
+          lines={actionLines}
+          colour={props.colour}
+          palette={props.palette}
+        />
       </Box>
     </Box>
   );

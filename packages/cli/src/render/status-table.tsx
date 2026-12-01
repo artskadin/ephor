@@ -13,11 +13,13 @@ import { Box, Text } from "ink";
 import type { ReactElement } from "react";
 import wrapAnsi from "wrap-ansi";
 import { type TerminalRole, terminalStyle } from "./terminal-style";
+import type { WatchPalette } from "./watch-theme";
 
 interface StatusTableProps {
   state: StateResponse;
   /** See `colourEnabled`. */
   colour: boolean;
+  palette?: WatchPalette | undefined;
   /** Of the ordered nodes, the ones drawn; all when absent. */
   visible?: { first: number; count: number } | undefined;
   /** Height of watch's viewport; absent in a one-shot table. */
@@ -105,6 +107,7 @@ const ROLE_BY_STATUS: Readonly<Record<MetricStatus, TerminalRole | undefined>> =
 export function StatusTable({
   state,
   colour,
+  palette,
   visible,
   height,
 }: StatusTableProps): ReactElement {
@@ -115,6 +118,7 @@ export function StatusTable({
       ? allRows
       : allRows.slice(visible.first, visible.first + visible.count);
   const keys = ["NODE", ...columns.map((column) => column.title)];
+  const textStyle = terminalStyle(undefined, colour, palette);
 
   // Clip both axes here: Ink uses the innermost clipping rectangle.
   return (
@@ -132,6 +136,7 @@ export function StatusTable({
         widths={widths}
         keys={keys}
         colour={colour}
+        palette={palette}
       />
       {/* Give reasons their full height; watch's viewport clips the bottom. */}
       {rows.map((row) => (
@@ -141,6 +146,7 @@ export function StatusTable({
             widths={widths}
             keys={keys}
             colour={colour}
+            palette={palette}
           />
           {row.ages.some((cell) => cell.text !== "") && (
             <Line
@@ -148,23 +154,24 @@ export function StatusTable({
               widths={widths}
               keys={keys}
               colour={colour}
+              palette={palette}
             />
           )}
           {row.acknowledgement !== undefined && (
-            <Text>{`${ACK_INDENT}${row.acknowledgement}`}</Text>
+            <Text {...textStyle}>{`${ACK_INDENT}${row.acknowledgement}`}</Text>
           )}
           {row.reasons.length > 0 && (
             <Box flexDirection="column" paddingLeft={REASON_INDENT}>
               {row.reasons.map((reason, index) => (
                 <Box key={index}>
                   <Box width={REASON_MARKER.length} flexShrink={0}>
-                    <Text>{REASON_MARKER}</Text>
+                    <Text {...textStyle}>{REASON_MARKER}</Text>
                   </Box>
                   <Text>
                     {reason.map(({ text, role }, part) => (
                       <Text
                         key={part}
-                        {...terminalStyle(role ?? "muted", colour)}
+                        {...terminalStyle(role ?? "muted", colour, palette)}
                       >
                         {text}
                       </Text>
@@ -289,11 +296,13 @@ function Line({
   widths,
   keys,
   colour,
+  palette,
 }: {
   cells: readonly TableCell[];
   widths: readonly number[];
   keys: readonly string[];
   colour: boolean;
+  palette: WatchPalette | undefined;
 }): ReactElement {
   return (
     // Not shrunk either: in `watch`'s cut box a squeezed line drew over the
@@ -307,7 +316,7 @@ function Line({
             : {})}
           flexShrink={0}
         >
-          <Text {...terminalStyle(role, colour)} wrap="truncate">
+          <Text {...terminalStyle(role, colour, palette)} wrap="truncate">
             {text}
           </Text>
         </Box>
