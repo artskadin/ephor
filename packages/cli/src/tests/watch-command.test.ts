@@ -102,7 +102,7 @@ describe("runWatch", () => {
       notify: undefined,
       notifyOn: "warn",
     });
-    await until(() => terminal.output().includes("q to quit"));
+    await until(() => terminal.output().includes("[q] quit"));
 
     const firstFrameAt = terminal.output().indexOf("achilles");
     expect(terminal.output().indexOf(ENTER_ALTERNATE_SCREEN)).toBeLessThan(
@@ -119,7 +119,7 @@ describe("runWatch", () => {
     );
     await until(
       () =>
-        terminal.writes.slice(before).join("").split("q to quit").length >= 2,
+        terminal.writes.slice(before).join("").split("[q] quit").length >= 2,
     );
     const afterResize = terminal.writes.slice(before).join("");
     expect(afterResize.split(CLEAR_SCREEN).length).toBe(2);

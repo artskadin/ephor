@@ -42,17 +42,21 @@ without hiding incidents.
 
 ## Open a card without leaving Nodes
 
-Nodes shows the collector's unread count across all stored history,
-independent of the Journal filters:
+The badge next to Journal shows the collector's unread incident count
+across all stored history, independent of the selected tab or filters.
+It is hidden at zero; `unread unknown` means the count is not available.
+In Nodes, the keys below the table explain what you can do:
 
 ```text
-3 unread incidents · i to open · Tab for Journal
+[Nodes]  Journal   3 unread
+...
+[Tab] journal · [i] open unread · [q] quit
 ```
 
 **`i`** opens the newest unread card over Nodes. **`←` / `→`** move
 between cards in the unread queue. The queue keeps its original order
 and members even after you read a card. Close it and press `i` again to
-get a fresh queue. The line is a terminal notice, not a desktop
+get a fresh queue. The badge is a terminal notice, not a desktop
 notification. If the collector does not support it, Nodes still works.
 
 ## Browse open cards

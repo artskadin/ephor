@@ -154,11 +154,8 @@ export class JournalStore {
     this.lastPollMs = updatedMs;
     this.retryReads();
     const { active, detail, draft, loading, coverage } = this.snapshot;
-    if (!active) {
-      void this.fetchUnreadCount();
-      return;
-    }
-    if (detail || draft !== undefined) return;
+    void this.fetchUnreadCount();
+    if (!active || detail || draft !== undefined) return;
     if (coverage.open) {
       if (!coverage.loading && !this.loadedOlderGaps) void this.fetchCoverage();
     } else if (!loading && !coverage.loading && !this.loadedOlder) {
@@ -674,7 +671,7 @@ export class JournalStore {
 
   private applyRead(id: number, state: IncidentReadState): void {
     this.readResults.set(id, state);
-    const { detail, list, active } = this.snapshot;
+    const { detail, list } = this.snapshot;
     this.update({
       readError: this.readError(),
       ...(detail?.id === id && detail.data
@@ -699,7 +696,7 @@ export class JournalStore {
           }
         : {}),
     });
-    if (!active && !state.unread) void this.fetchUnreadCount(true);
+    if (!state.unread) void this.fetchUnreadCount(true);
   }
 
   private withLocalCursor<Card extends IncidentDetailResponse["incident"]>(

@@ -12,6 +12,11 @@ import {
   journalTime,
   terminalText,
 } from "./journal-text";
+import {
+  type WatchAction,
+  WatchActions,
+  watchActionLines,
+} from "./watch-actions";
 import { moveOf } from "./watch-keys";
 
 interface JournalProps {
@@ -59,20 +64,55 @@ export function JournalView({
         ? `Coverage gaps · Period: ${period.label}`
         : `Node: ${node ?? "all"} · Period: ${period.label}`;
   const destination = incident && journalDestination(incident.subject);
-  const footer =
+  const cards = list?.incidents ?? [];
+  const gaps = coverage.list?.gaps ?? [];
+  const actions: readonly WatchAction[] =
     draft !== undefined
-      ? "Enter apply · Esc cancel · Ctrl-U clear"
+      ? [
+          ["Enter", "apply"],
+          ["Esc", "cancel"],
+          ["Ctrl-U", "clear"],
+        ]
       : detail
-        ? "←→ incident · ↑↓ events · PgUp/PgDn page · Esc close · r refresh · q quit"
+        ? [
+            ["Esc", "close"],
+            ["←→", "incident"],
+            ["↑↓", "events"],
+            ["r", "refresh"],
+            ["q", "quit"],
+            ["PgUp/PgDn", "page"],
+          ]
         : browsingGaps
-          ? "↑↓ scroll · PgUp/PgDn page · Esc incidents · p period · r refresh · Tab switch · q quit"
-          : "↑↓ select · Enter open · g gaps · PgUp/PgDn page · n filter node · p period · r refresh · Tab switch · q quit";
+          ? [
+              ["Esc", "incidents"],
+              ...(gaps.length > 0 ? ([["↑↓", "scroll"]] as const) : []),
+              ["p", "period"],
+              ["r", "refresh"],
+              ["Tab", "nodes"],
+              ["q", "quit"],
+              ...(gaps.length > 0 ? ([["PgUp/PgDn", "page"]] as const) : []),
+            ]
+          : [
+              ...(cards.length
+                ? ([
+                    ["↑↓", "select"],
+                    ["Enter", "open"],
+                  ] as const)
+                : []),
+              ["n", "filter node"],
+              ["p", "period"],
+              ["Tab", "nodes"],
+              ["q", "quit"],
+              ["g", "gaps"],
+              ["r", "refresh"],
+              ...(cards.length ? ([["PgUp/PgDn", "page"]] as const) : []),
+            ];
 
   // Reserve the header, footer and feedback before deciding which events fit.
   const width = Math.max(columns, 1);
   const available = Math.max(0, rows - 1);
   const headers = [
-    pane === "detail" ? heading : `Nodes   [Journal]   ${heading}`,
+    heading,
     ...(draft !== undefined
       ? [`Node filter: ${terminalText(draft)}_  (empty = all)`]
       : []),
@@ -102,32 +142,39 @@ export function JournalView({
             : coverage.list
               ? "none recorded in this period"
               : "loading…";
-      headers.push(`Coverage gaps · g browse · ${preview}`);
+      headers.push(`Coverage gaps: ${preview}`);
     }
   }
   const top = headers.slice(0, available);
-  const help = wrapped(footer, width).slice(
-    0,
-    Math.max(0, available - top.length - 1),
-  );
-  const budget = Math.max(0, available - top.length - help.length);
-
+  const help = focused
+    ? watchActionLines(actions, width).slice(
+        0,
+        Math.max(0, available - top.length - 1),
+      )
+    : [];
+  const bodyRows = available - top.length - help.length;
   const timeline =
     detail?.data && incident
-      ? eventPage(detail.data.events, detail.offset, budget, (event) =>
+      ? eventPage(detail.data.events, detail.offset, bodyRows, (event) =>
           wrapped(
             `${journalTime(event.observedAt)}  ${journalEventText(event, incident.subject)}`,
             width,
           ),
         )
       : undefined;
+  // Only spend space on incident margins after fitting complete events.
+  const spareRows = bodyRows - (timeline?.lines.length ?? 0);
+  const contentMargin = detail && spareRows > 0 ? 1 : 0;
+  const actionsMargin =
+    help.length > 0 &&
+    (detail
+      ? spareRows > contentMargin
+      : bodyRows > (draft === undefined ? 1 : 0))
+      ? 1
+      : 0;
+  const budget = detail ? bodyRows : bodyRows - actionsMargin;
   const gapPage = browsingGaps
-    ? coverageRows(
-        coverage.list?.gaps ?? [],
-        coverage.selectedId,
-        width,
-        budget,
-      )
+    ? coverageRows(gaps, coverage.selectedId, width, budget)
     : undefined;
   // Depend on the complete event IDs, not on a fetched page or a snapshot object.
   const visible = timeline?.ids.join(",") ?? "";
@@ -192,7 +239,6 @@ export function JournalView({
     { isActive: focused },
   );
 
-  const cards = list?.incidents ?? [];
   const selected = Math.max(
     0,
     cards.findIndex(({ id }) => id === snapshot.selectedId),
@@ -225,16 +271,24 @@ export function JournalView({
           {text}
         </Text>
       ))}
-      {content.map((text, index) => (
-        <Text key={`row-${index}`} wrap="truncate">
-          {text}
-        </Text>
-      ))}
-      {help.map((text, index) => (
-        <Text key={`key-${index}`} wrap="truncate" dimColor={colour}>
-          {text}
-        </Text>
-      ))}
+      {content.length > 0 && (
+        <Box flexDirection="column" marginTop={contentMargin}>
+          {content.map((text, index) => (
+            <Text key={`row-${index}`} wrap="truncate">
+              {text}
+            </Text>
+          ))}
+        </Box>
+      )}
+      {help.length > 0 && (
+        <Box
+          marginTop={
+            content.length > 0 || draft !== undefined ? actionsMargin : 0
+          }
+        >
+          <WatchActions lines={help} colour={colour} />
+        </Box>
+      )}
     </Box>
   );
 }

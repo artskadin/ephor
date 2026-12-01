@@ -27,12 +27,14 @@ afterEach(() => {
 
 function watching(
   options: {
+    columns?: number;
     rows?: number;
     events?: IncidentEvent[];
     afterFrame?: () => Promise<void>;
     incidents?: JournalSource["incidents"];
     coverageGaps?: JournalSource["coverageGaps"];
     markIncidentRead?: JournalSource["markIncidentRead"];
+    unreadIncidents?: JournalSource["unreadIncidents"];
     ids?: number[];
     collectorNow?: () => number;
   } = {},
@@ -59,10 +61,11 @@ function watching(
     options.coverageGaps ?? (async (query) => journalGapPage(query)),
   );
   const unreadIncidents = vi.fn<JournalSource["unreadIncidents"]>(
-    async (withQueue) =>
-      withQueue
-        ? { count: unread.size, ids: [...unread] }
-        : { count: unread.size },
+    options.unreadIncidents ??
+      (async (withQueue) =>
+        withQueue
+          ? { count: unread.size, ids: [...unread] }
+          : { count: unread.size }),
   );
   const mark = vi.fn<JournalSource["markIncidentRead"]>(
     options.markIncidentRead ??
@@ -120,7 +123,7 @@ function watching(
       colour={false}
       notifyOn={undefined}
       scroll={scroll}
-      columns={100}
+      columns={options.columns ?? 100}
       rows={rows}
       afterFrame={options.afterFrame}
       onQuit={quit}
@@ -154,6 +157,85 @@ async function until(condition: () => boolean): Promise<void> {
 }
 
 describe("watch Journal tab", () => {
+  it("keeps one unread badge above the healthy fleet and the journal list", async () => {
+    const terminal = watching({ ids: [42, 40] });
+    const shows = (text: string) =>
+      terminal.lastFrame()?.includes(text) ?? false;
+    await until(() => shows("[i] open unread"));
+    expect(terminal.lastFrame()).toMatch(
+      /^\[Nodes\] +Journal +2 unread\n\nNODE/,
+    );
+    expect(terminal.lastFrame()).toContain("all ok");
+    expect(terminal.lastFrame()).toContain(
+      "[Tab] journal · [i] open unread · [q] quit",
+    );
+    terminal.stdin.write("\t");
+    await until(() => shows("> * #42"));
+    expect(terminal.lastFrame()).toMatch(
+      /^Nodes +\[Journal\] +2 unread\n\nNode:/,
+    );
+    expect(terminal.lastFrame()).not.toContain("[i] open unread");
+    expect(terminal.lastFrame()).toContain("[Enter] open");
+    expect(terminal.lastFrame()).toMatch(/#40 [^\n]+\n\n\[↑↓\] select/);
+    expect(terminal.lastFrame()?.match(/2 unread/g)).toHaveLength(1);
+    expect(terminal.mark).not.toHaveBeenCalled();
+
+    terminal.stdin.write("n");
+    await until(() => shows("[Ctrl-U] clear"));
+    expect(terminal.lastFrame()).toContain("[Enter] apply · [Esc] cancel");
+    expect(terminal.lastFrame()).toMatch(
+      /Node filter:[^\n]+\n\n\[Enter\] apply/,
+    );
+    expect(terminal.lastFrame()).not.toContain("[Tab]");
+    expect(terminal.lastFrame()).not.toContain("[q]");
+  });
+
+  it("separates the card heading, events and controls with blank rows", async () => {
+    const terminal = watching({ events: [journalEvent(1), journalEvent(3)] });
+    const shows = (text: string) =>
+      terminal.lastFrame()?.includes(text) ?? false;
+    await until(() => shows("[i] open unread"));
+    terminal.stdin.write("i");
+    await until(() => shows("Changed: 96%"));
+    const interior = (terminal.lastFrame() ?? "")
+      .split("\n")
+      .map((line) => line.split("│")[1]?.trim());
+    const heading = interior.findIndex((line) =>
+      line?.includes("#42 · gateway"),
+    );
+    const actions = interior.findIndex((line) =>
+      line?.startsWith("[Esc] close"),
+    );
+
+    expect(interior[heading + 1]).toBe("");
+    expect(interior[heading + 2]).toContain("Changed: 96%");
+    expect(interior[actions - 2]).toContain("Changed: 96%");
+    expect(interior[actions - 1]).toBe("");
+    await until(() => terminal.mark.mock.calls.length === 1);
+    expect(terminal.mark).toHaveBeenCalledWith(42, 3);
+  });
+
+  it("does not mistake an unavailable count for zero", async () => {
+    const terminal = watching({
+      unreadIncidents: vi
+        .fn<JournalSource["unreadIncidents"]>()
+        .mockRejectedValueOnce(new Error("route not available"))
+        .mockResolvedValue({ count: 0 }),
+    });
+    const shows = (text: string) =>
+      terminal.lastFrame()?.includes(text) ?? false;
+    await until(() => terminal.unreadIncidents.mock.calls.length === 1);
+    expect(terminal.lastFrame()).toContain("unread unknown");
+    expect(terminal.lastFrame()).not.toContain("[i]");
+    terminal.journal.onPoll(JOURNAL_NOW * 1000 + 1);
+    await until(() => !shows("unread unknown"));
+    expect(terminal.lastFrame()?.split("\n")[0]).toMatch(
+      /^\[Nodes\] +Journal$/,
+    );
+    expect(terminal.lastFrame()).not.toContain("0 unread");
+    expect(terminal.lastFrame()).not.toContain("[i]");
+  });
+
   it("scrolls and refreshes a Nodes incident after leaving the gap list with Tab", async () => {
     const terminal = watching({
       events: [journalEvent(1), journalEvent(3), journalEvent(5)],
@@ -162,11 +244,11 @@ describe("watch Journal tab", () => {
     const shows = (text: string) =>
       terminal.lastFrame()?.includes(text) ?? false;
     terminal.stdin.write("\t");
-    await until(() => shows("Coverage gaps · g browse · 2027-01-15"));
+    await until(() => shows("Coverage gaps: 2027-01-15"));
     terminal.stdin.write("g");
     await until(() => shows("Coverage gaps · Period: 24h"));
     terminal.stdin.write("\t");
-    await until(() => shows("1 unread incident · i to open"));
+    await until(() => shows("1 unread") && shows("[i] open unread"));
     terminal.stdin.write("i");
     await until(() => shows("Unread 1 of 1 · #42"));
     terminal.stdin.write("\u001b[B");
@@ -195,17 +277,17 @@ describe("watch Journal tab", () => {
     const shows = (text: string) =>
       terminal.lastFrame()?.includes(text) ?? false;
     terminal.stdin.write("\t");
-    await until(() => shows("Coverage gaps · g browse · 2027-01-15"));
+    await until(() => shows("Coverage gaps: 2027-01-15"));
     terminal.stdin.write("g");
     await until(() => shows("Between collector ticks"));
     terminal.stdin.write("j");
     await until(() => shows("Inferred at startup"));
     terminal.stdin.write("\u001b");
-    await until(() => shows("Coverage gaps · g browse · 2027-01-15"));
+    await until(() => shows("Coverage gaps: 2027-01-15"));
 
     now = bumped;
     terminal.journal.onPoll(bumped);
-    await until(() => shows("Coverage gaps · g browse · loading…"));
+    await until(() => shows("Coverage gaps: loading…"));
     expect(terminal.lastFrame()).not.toContain("2027-01-15");
     const window = { from: bumped + 1 - 86_400, to: bumped + 1 };
     expect(terminal.coverageGaps).toHaveBeenLastCalledWith({
@@ -213,9 +295,7 @@ describe("watch Journal tab", () => {
       beforeId: undefined,
     });
     rolled.resolve(journalGapPage(window));
-    await until(() =>
-      shows("Coverage gaps · g browse · none recorded in this period"),
-    );
+    await until(() => shows("Coverage gaps: none recorded in this period"));
     expect(terminal.mark).not.toHaveBeenCalled();
   });
 
@@ -254,9 +334,7 @@ describe("watch Journal tab", () => {
         .replace("T", " ")
         .replace(".000Z", "Z");
       await until(() => terminal.lastFrame()?.includes(`→ ${end}`) ?? false);
-      expect(terminal.lastFrame()).not.toContain(
-        "Coverage gaps · g browse · loading",
-      );
+      expect(terminal.lastFrame()).not.toContain("Coverage gaps: loading");
       if (index + 1 < replies.length) terminal.journal.onPoll(++now);
     }
   });
@@ -275,7 +353,7 @@ describe("watch Journal tab", () => {
       terminal.lastFrame()?.includes(text) ?? false;
     expect(terminal.coverageGaps).not.toHaveBeenCalled();
     terminal.stdin.write("\t");
-    await until(() => shows("Coverage gaps · g browse · 2027-01-15"));
+    await until(() => shows("Coverage gaps: 2027-01-15"));
     terminal.stdin.write("n");
     await until(() => shows("Node filter:"));
     terminal.stdin.write("retired");
@@ -289,6 +367,9 @@ describe("watch Journal tab", () => {
     await until(() => shows("Between collector ticks"));
     expect(terminal.lastFrame()).toContain(
       "Collector-wide observation gaps, not node outages.",
+    );
+    expect(terminal.lastFrame()).toMatch(
+      /Between collector ticks\n\n\[Esc\] incidents/,
     );
     expect(terminal.lastFrame()).not.toContain("#40");
     terminal.stdin.write("\r");
@@ -317,7 +398,7 @@ describe("watch Journal tab", () => {
     const shows = (text: string) =>
       terminal.lastFrame()?.includes(text) ?? false;
     terminal.stdin.write("\t");
-    await until(() => shows("Coverage gaps · g browse · unavailable"));
+    await until(() => shows("Coverage gaps: unavailable"));
     expect(terminal.lastFrame()).toContain("> * #42");
     terminal.stdin.write("g");
     await until(() => shows("the collector answered 404"));
@@ -387,7 +468,7 @@ describe("watch Journal tab", () => {
     await until(
       () =>
         terminal.journal.read().detail === undefined &&
-        !(terminal.lastFrame()?.includes("Esc close") ?? false),
+        !(terminal.lastFrame()?.includes("[Esc] close") ?? false),
     );
     flushed.resolve();
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -398,26 +479,27 @@ describe("watch Journal tab", () => {
     const terminal = watching({ ids: [42, 40, 35] });
     const shows = (text: string) =>
       terminal.lastFrame()?.includes(text) ?? false;
-    await until(() => shows("3 unread incidents · i to open"));
+    await until(() => shows("3 unread") && shows("[i] open unread"));
     expect(terminal.unreadIncidents).toHaveBeenCalledExactlyOnceWith(false);
     expect(terminal.incidents).not.toHaveBeenCalled();
     expect(terminal.mark).not.toHaveBeenCalled();
     terminal.stdin.write("i");
     await until(() => shows("Unread 1 of 3 · #42"));
     expect(terminal.lastFrame()).toContain("[Nodes]");
-    expect(terminal.lastFrame()).toContain("Esc close");
+    expect(terminal.lastFrame()).toContain("[Esc] close");
     await until(() => terminal.mark.mock.calls.length === 1);
     expect(terminal.mark).toHaveBeenCalledExactlyOnceWith(42, 8);
-    await until(() => shows("2 unread incidents · i to open"));
+    await until(() => shows("2 unread"));
     terminal.stdin.write("\u001b[C");
     await until(() => shows("Unread 2 of 3 · #40"));
     await until(() => terminal.mark.mock.calls.length === 2);
     terminal.stdin.write("\u001b[D");
     await until(() => shows("Unread 1 of 3 · #42"));
     terminal.stdin.write("\u001b");
-    await until(() => !shows("Esc close"));
+    await until(() => !shows("[Esc] close"));
     expect(terminal.lastFrame()).toContain("[Nodes]");
-    expect(terminal.lastFrame()).toContain("1 unread incident · i to open");
+    expect(terminal.lastFrame()).toContain("1 unread");
+    expect(terminal.lastFrame()).toContain("[i] open unread");
     terminal.stdin.write("i");
     await until(() => shows("Unread 1 of 1 · #35"));
   });
@@ -439,7 +521,7 @@ describe("watch Journal tab", () => {
     terminal.stdin.write("\u001b[C");
     await until(() => shows("#35 · gateway / disk · Open"));
     terminal.stdin.write("\u001b");
-    await until(() => !shows("Esc close"));
+    await until(() => !shows("[Esc] close"));
     expect(terminal.lastFrame()).toContain("[Journal]");
     expect(terminal.lastFrame()).toMatch(/> [* ] #35/u);
   });
@@ -456,7 +538,7 @@ describe("watch Journal tab", () => {
     const terminal = watching({ ids: [42, 40], markIncidentRead: mark });
     const shows = (text: string) =>
       terminal.lastFrame()?.includes(text) ?? false;
-    await until(() => shows("2 unread incidents"));
+    await until(() => shows("2 unread") && shows("[i] open unread"));
     terminal.stdin.write("i");
     await until(() => mark.mock.calls.length === 1);
     terminal.stdin.write("\u001b[C");
@@ -464,13 +546,44 @@ describe("watch Journal tab", () => {
     first.reject(new Error("connection lost"));
     await until(() => shows("Could not mark #42 as read"));
     terminal.stdin.write("\u001b");
-    await until(() => shows("r retry · Could not mark #42 as read"));
+    await until(
+      () => shows("[r] retry") && shows("Could not mark #42 as read"),
+    );
     terminal.stdin.write("r");
     await until(() => !shows("Could not mark #42 as read"));
     expect(mark.mock.calls.filter(([id]) => id === 42)).toEqual([
       [42, 8],
       [42, 8],
     ]);
+  });
+
+  it("shows a four-row event without a decorative gap in a 12-row terminal", async () => {
+    const event: IncidentEvent = {
+      id: 1,
+      kind: "measurement_lost",
+      observedAt: JOURNAL_NOW,
+      assessment: {
+        state: "not_measured",
+        evidence: {
+          kind: "measurement",
+          reason: "timeout",
+          detail: `${"pending result ".repeat(14)}complete evidence`,
+        },
+      },
+    };
+    const terminal = watching({ columns: 80, rows: 12, events: [event] });
+    await until(
+      () => terminal.lastFrame()?.includes("[i] open unread") ?? false,
+    );
+    terminal.stdin.write("i");
+    await until(() => terminal.mark.mock.calls.length === 1);
+    const frame = terminal.lastFrame() ?? "";
+    expect(frame).toContain("complete evidence");
+    expect(frame).not.toContain("does not fit");
+    expect(
+      frame.split("\n").filter((line) => line.includes("pending result")),
+    ).toHaveLength(4);
+    expect(terminal.mark).toHaveBeenCalledExactlyOnceWith(42, 1);
   });
 
   it("does not read a clipped event, but can after resizing", async () => {
@@ -487,7 +600,7 @@ describe("watch Journal tab", () => {
         },
       },
     };
-    const terminal = watching({ rows: 5, events: [event] });
+    const terminal = watching({ columns: 80, rows: 12, events: [event] });
     terminal.stdin.write("\t");
     await until(() => terminal.lastFrame()?.includes("#42") ?? false);
     terminal.stdin.write("\r");
@@ -497,6 +610,28 @@ describe("watch Journal tab", () => {
     await until(() => terminal.mark.mock.calls.length === 1);
     expect(terminal.mark).toHaveBeenCalledExactlyOnceWith(42, 1);
     expect(terminal.lastFrame()).not.toContain("\u001b");
+  });
+
+  it("does not offer scrolling or paging on an empty gap list", async () => {
+    const terminal = watching();
+    terminal.stdin.write("\t");
+    await until(
+      () =>
+        terminal.lastFrame()?.includes("Coverage gaps: none recorded") ?? false,
+    );
+    terminal.stdin.write("g");
+    await until(
+      () =>
+        terminal
+          .lastFrame()
+          ?.includes("No collector gaps recorded in this period.") ?? false,
+    );
+    const frame = terminal.lastFrame() ?? "";
+    expect(frame).toContain(
+      "[Esc] incidents · [p] period · [r] refresh · [Tab] nodes · [q] quit",
+    );
+    expect(frame).not.toContain("[↑↓] scroll");
+    expect(frame).not.toContain("[PgUp/PgDn] page");
   });
 
   it("distinguishes an empty history from a collector that cannot answer", async () => {

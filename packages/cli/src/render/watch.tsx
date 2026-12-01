@@ -14,6 +14,11 @@ import { terminalText } from "./journal-text";
 import { JournalView } from "./journal-view";
 import type { Scroll } from "./scroll";
 import { nodeHeights, StatusTable, wrappedHeight } from "./status-table";
+import {
+  type WatchAction,
+  WatchActions,
+  watchActionLines,
+} from "./watch-actions";
 import { moveOf } from "./watch-keys";
 import type { WatchStore } from "./watch-store";
 
@@ -63,51 +68,103 @@ function TabbedWatch(
   });
 
   const modal = snapshot.detail !== undefined;
-  const unread = snapshot.unreadCount ?? 0;
-  const notice = unread > 0;
   const readError = modal ? undefined : snapshot.readError;
+  const unread = snapshot.unreadCount;
+  const canOpenUnread = unread !== undefined && unread > 0;
+  const tabMargin = props.rows >= 6 ? 1 : 0;
+  const contentRows = props.rows - 1 - tabMargin;
+  const queueFeedback = modal
+    ? undefined
+    : snapshot.loading
+      ? "Loading unread incidents…"
+      : snapshot.error && `Journal: ${terminalText(snapshot.error)}`;
   return (
     <Box
       flexDirection="column"
       height={modal ? Math.max(1, props.rows - 1) : undefined}
       overflow="hidden"
     >
-      {snapshot.active ? (
-        <JournalView
-          {...props}
-          journal={journal}
-          snapshot={snapshot}
-          pane="list"
-          focused={!modal}
-        />
-      ) : (
-        <>
-          <Text wrap="truncate">[Nodes] Journal · Tab switch</Text>
-          {notice && (
-            <Text wrap="truncate">
-              {`${unread} unread ${unread === 1 ? "incident" : "incidents"} · i to open · Tab for Journal${
-                !modal && snapshot.loading
-                  ? " · Loading…"
-                  : !modal && snapshot.error
-                    ? ` · ${terminalText(snapshot.error)}`
-                    : ""
-              }`}
-            </Text>
-          )}
-          {readError !== undefined && (
-            <Text wrap="truncate">{`r retry · ${terminalText(readError)}`}</Text>
-          )}
-          <NodesWatch
+      <WatchTabs
+        journalActive={snapshot.active}
+        unread={unread}
+        colour={props.colour}
+      />
+      <Box flexDirection="column" marginTop={tabMargin}>
+        {snapshot.active ? (
+          <JournalView
             {...props}
-            rows={
-              props.rows - 1 - Number(notice) - Number(readError !== undefined)
-            }
+            journal={journal}
+            snapshot={snapshot}
+            pane="list"
             focused={!modal}
+            rows={contentRows}
           />
-        </>
-      )}
+        ) : (
+          <>
+            {queueFeedback !== undefined && (
+              <Text wrap="truncate">{queueFeedback}</Text>
+            )}
+            {readError !== undefined && (
+              <Text wrap="truncate">{terminalText(readError)}</Text>
+            )}
+            <NodesWatch
+              {...props}
+              rows={
+                contentRows -
+                Number(queueFeedback !== undefined) -
+                Number(readError !== undefined)
+              }
+              focused={!modal}
+              tabActions={[
+                ["Tab", "journal"],
+                ...(canOpenUnread && !snapshot.loading
+                  ? ([["i", "open unread"]] as const)
+                  : []),
+                ...(readError !== undefined ? ([["r", "retry"]] as const) : []),
+              ]}
+            />
+          </>
+        )}
+      </Box>
       {modal && <IncidentOverlay {...props} snapshot={snapshot} />}
     </Box>
+  );
+}
+
+function WatchTabs({
+  journalActive,
+  unread,
+  colour,
+}: {
+  journalActive: boolean;
+  unread: number | undefined;
+  colour: boolean;
+}): ReactElement {
+  const accent = colour ? { color: "cyan", bold: true } : {};
+  const badge = unread === undefined ? "unread unknown" : `${unread} unread`;
+  return (
+    <Text wrap="truncate">
+      <Text {...(journalActive ? {} : accent)}>
+        {journalActive ? "Nodes" : "[Nodes]"}
+      </Text>
+      {"  "}
+      <Text {...(journalActive ? accent : {})}>
+        {journalActive ? "[Journal]" : "Journal"}
+      </Text>
+      {unread !== 0 && (
+        <>
+          {"  "}
+          <Text
+            {...(colour && unread !== undefined
+              ? { backgroundColor: "cyan", color: "black", bold: true }
+              : {})}
+            dimColor={colour && unread === undefined}
+          >
+            {` ${badge} `}
+          </Text>
+        </>
+      )}
+    </Text>
   );
 }
 
@@ -163,7 +220,9 @@ function IncidentOverlay(
  * The status table over a `WatchStore`, as many nodes as the window holds,
  * with a footer saying which, how fresh, and how to scroll.
  */
-function NodesWatch(props: WatchProps): ReactElement {
+function NodesWatch(
+  props: WatchProps & { tabActions?: readonly WatchAction[] },
+): ReactElement {
   const { store, apiUrl, scroll, columns } = props;
   const { state, updatedMs, outage, notificationsFailed } =
     useSyncExternalStore(store.subscribe, store.read);
@@ -184,7 +243,7 @@ function NodesWatch(props: WatchProps): ReactElement {
         " since " +
         `${clock(outage.sinceMs)}, last update ${clock(updatedMs)}: ` +
         outage.message
-      : `collector at ${apiUrl} · updated ${clock(updatedMs)} · q to quit`) +
+      : `collector at ${apiUrl} · updated ${clock(updatedMs)}`) +
     (props.notifyOn === "critical"
       ? " · notify: critical and stale only"
       : "") +
@@ -198,14 +257,32 @@ function NodesWatch(props: WatchProps): ReactElement {
   // wide as the last. A frame as tall as the window makes ink wipe the
   // whole screen on every update (ink.js, `isFullscreen`): one line less.
   const footerHeight = wrappedHeight(
-    footerText(total, total, total, state, true, tail),
+    footerText(total, total, total, state, tail),
     columns,
   );
+  const actions: WatchAction[] =
+    props.focused === false ? [] : [...(props.tabActions ?? []), ["q", "quit"]];
+  let actionLines = watchActionLines(actions, columns);
   const fleet = {
     names: heights.map((each) => each.nodeName),
     heights: heights.map((each) => each.height),
-    budget: props.rows - 1 - 1 - footerHeight - 1,
+    budget: props.rows - 1 - 1 - footerHeight - 1 - actionLines.length,
   };
+  if (
+    actions.length &&
+    total > 1 &&
+    heights.reduce((sum, node) => sum + node.height, 0) > fleet.budget
+  ) {
+    const withScroll = watchActionLines(
+      [...actions, ["↑↓ PgUp/PgDn", "scroll"]],
+      columns,
+    );
+    // Keep at least one node line before adding the optional scroll hint.
+    if (fleet.budget > withScroll.length - actionLines.length) {
+      fleet.budget -= withScroll.length - actionLines.length;
+      actionLines = withScroll;
+    }
+  }
   const { first, count } = scroll.viewport(fleet);
   const drawnHeight = fleet.heights
     .slice(first, first + count)
@@ -242,17 +319,11 @@ function NodesWatch(props: WatchProps): ReactElement {
           visible={{ first, count }}
         />
       </Box>
-      <Box marginTop={1}>
+      <Box marginTop={1} flexDirection="column">
         <Text dimColor={props.colour}>
-          {footerText(
-            first + 1,
-            first + count,
-            total,
-            state,
-            count < total,
-            tail,
-          )}
+          {footerText(first + 1, first + count, total, state, tail)}
         </Text>
+        <WatchActions lines={actionLines} colour={props.colour} />
       </Box>
     </Box>
   );
@@ -265,7 +336,6 @@ function footerText(
   to: number,
   total: number,
   state: StateResponse,
-  canScroll: boolean,
   tail: string,
 ): string {
   const range = total === 0 ? "no nodes" : `nodes ${from}–${to} of ${total}`;
@@ -277,7 +347,5 @@ function footerText(
     counts.length === 0
       ? "all ok"
       : counts.map((each) => `${each.count} ${each.status}`).join(", ");
-  const keys = canScroll ? " · ↑↓ PgUp PgDn" : "";
-
-  return `${range} · ${trouble}${keys} · ${tail}`;
+  return `${range} · ${trouble} · ${tail}`;
 }

@@ -116,7 +116,7 @@ describe("Watch", () => {
     expect(lastFrame()).toContain("achilles");
     expect(lastFrame()).not.toContain("! achilles");
     expect(lastFrame()?.replace(/\s+/g, " ")).toMatch(
-      /nodes 1–1 of 1 · all ok · collector at http:\/\/127\.0\.0\.1:31556 · updated \d\d:\d\d:\d\d · q to quit/,
+      /nodes 1–1 of 1 · all ok · collector at http:\/\/127\.0\.0\.1:31556 · updated \d\d:\d\d:\d\d \[q\] quit/,
     );
 
     await until(() => lastFrame()?.includes("! achilles") ?? false);
@@ -135,7 +135,7 @@ describe("Watch", () => {
     // ink wraps the footer at the window's width: joined back for the match.
     const footer = lastFrame()?.split("\n\n")[1]?.replace(/\s+/g, " ");
     expect(footer).toMatch(
-      /^nodes 1–1 of 1 · 1 warn · collector at http:\/\/127\.0\.0\.1:31556 unreachable since \d\d:\d\d:\d\d, last update \d\d:\d\d:\d\d: cannot reach the collector$/,
+      /^nodes 1–1 of 1 · 1 warn · collector at http:\/\/127\.0\.0\.1:31556 unreachable since \d\d:\d\d:\d\d, last update \d\d:\d\d:\d\d: cannot reach the collector \[q\] quit$/,
     );
   });
 
@@ -204,9 +204,8 @@ describe("Watch over a fleet taller than the window", () => {
       "node-04",
     ]);
     expect(frame.split("\n")).toHaveLength(ROWS - 1);
-    expect(frame.replace(/\s+/g, " ")).toContain(
-      "nodes 1–5 of 30 · 2 critical, 28 warn · ↑↓ PgUp PgDn",
-    );
+    expect(frame).toContain("nodes 1–5 of 30 · 2 critical, 28 warn");
+    expect(frame).toContain("[↑↓ PgUp/PgDn] scroll");
   });
 
   // Below the window by one line at most: one more node would not fit,
