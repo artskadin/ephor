@@ -73,7 +73,7 @@ describe("ephor status", () => {
 
     expect(run.code).toBe(0);
     expect(lines[0]).toMatch(/^NODE\s+REACH\s+LOAD/);
-    expect(lines).toContain("  german is critical");
+    expect(lines).toContain("    – german is critical");
     expect(run.stdout).not.toContain("\u001b");
     expect(run.stderr).toBe("");
   });

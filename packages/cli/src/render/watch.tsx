@@ -327,16 +327,12 @@ function NodesWatch(
           {outage ? "No nodes in last snapshot" : "No nodes enabled"}
         </Text>
       ) : (
-        <Box
+        <StatusTable
+          state={state}
+          colour={props.colour}
+          visible={{ first, count }}
           height={1 + Math.min(drawnHeight, Math.max(0, fleet.budget))}
-          overflowY="hidden"
-        >
-          <StatusTable
-            state={state}
-            colour={props.colour}
-            visible={{ first, count }}
-          />
-        </Box>
+        />
       )}
       <Box marginTop={1} flexDirection="column">
         <Text {...terminalStyle("muted", props.colour)}>

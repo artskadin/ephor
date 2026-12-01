@@ -20,6 +20,8 @@ interface StatusTableProps {
   colour: boolean;
   /** Of the ordered nodes, the ones drawn; all when absent. */
   visible?: { first: number; count: number } | undefined;
+  /** Height of watch's viewport; absent in a one-shot table. */
+  height?: number;
 }
 
 interface Cell {
@@ -40,7 +42,9 @@ interface Column {
 
 const NEVER_ARRIVED = "-";
 const GAP = 2;
-const INDENT = " ".repeat(GAP);
+const ACK_INDENT = " ".repeat(GAP);
+const REASON_INDENT = 4;
+const REASON_MARKER = "– ";
 
 // Metric ids are named here and nowhere else in the client.
 const COLUMNS: readonly Column[] = [
@@ -102,6 +106,7 @@ export function StatusTable({
   state,
   colour,
   visible,
+  height,
 }: StatusTableProps): ReactElement {
   // Widths from every node, so scrolling cannot move a column.
   const { columns, rows: allRows, widths } = layoutTable(state);
@@ -111,10 +116,14 @@ export function StatusTable({
       : allRows.slice(visible.first, visible.first + visible.count);
   const keys = ["NODE", ...columns.map((column) => column.title)];
 
-  // Clipped at the window's edge: a line the terminal wrapped would be one
-  // line to ink and two on screen, and the next frame erases too little.
+  // Clip both axes here: Ink uses the innermost clipping rectangle.
   return (
-    <Box flexDirection="column" overflowX="hidden">
+    <Box
+      flexDirection="column"
+      height={height}
+      overflowX="hidden"
+      overflowY={height === undefined ? "visible" : "hidden"}
+    >
       <Line
         cells={[
           { text: "NODE" },
@@ -124,8 +133,9 @@ export function StatusTable({
         keys={keys}
         colour={colour}
       />
+      {/* Give reasons their full height; watch's viewport clips the bottom. */}
       {rows.map((row) => (
-        <Box key={row.nodeName} flexDirection="column">
+        <Box key={row.nodeName} flexDirection="column" flexShrink={0}>
           <Line
             cells={[row.nameCell, ...row.values]}
             widths={widths}
@@ -141,26 +151,33 @@ export function StatusTable({
             />
           )}
           {row.acknowledgement !== undefined && (
-            <Text>{indented([row.acknowledgement])}</Text>
+            <Text>{`${ACK_INDENT}${row.acknowledgement}`}</Text>
           )}
-          {row.reasons.map((reason, index) => (
-            <Text key={index}>
-              {reason.map(({ text, role }, part) => (
-                <Text key={part} {...terminalStyle(role ?? "muted", colour)}>
-                  {part === 0 ? INDENT : ""}
-                  {text}
-                </Text>
+          {row.reasons.length > 0 && (
+            <Box flexDirection="column" paddingLeft={REASON_INDENT}>
+              {row.reasons.map((reason, index) => (
+                <Box key={index}>
+                  <Box width={REASON_MARKER.length} flexShrink={0}>
+                    <Text>{REASON_MARKER}</Text>
+                  </Box>
+                  <Text>
+                    {reason.map(({ text, role }, part) => (
+                      <Text
+                        key={part}
+                        {...terminalStyle(role ?? "muted", colour)}
+                      >
+                        {text}
+                      </Text>
+                    ))}
+                  </Text>
+                </Box>
               ))}
-            </Text>
-          ))}
+            </Box>
+          )}
         </Box>
       ))}
     </Box>
   );
-}
-
-function indented(lines: readonly string[]): string {
-  return lines.map((line) => `${INDENT}${line}`).join("\n");
 }
 
 // Ink wraps a `Text` with wrap-ansi, `{ trim: false, hard: true }`
@@ -175,14 +192,18 @@ export function nodeHeights(
   state: StateResponse,
   columns: number,
 ): { nodeName: string; height: number }[] {
+  const reasonColumns = Math.max(
+    1,
+    columns - REASON_INDENT - REASON_MARKER.length,
+  );
   return layoutTable(state).rows.map((row) => {
     let height = 1;
     if (row.ages.some((cell) => cell.text !== "")) height += 1;
     if (row.acknowledgement !== undefined) {
-      height += wrappedHeight(indented([row.acknowledgement]), columns);
+      height += wrappedHeight(`${ACK_INDENT}${row.acknowledgement}`, columns);
     }
-    if (row.reasons.length > 0) {
-      height += wrappedHeight(indented(row.reasons.map(reasonText)), columns);
+    for (const reason of row.reasons) {
+      height += wrappedHeight(reasonText(reason), reasonColumns);
     }
 
     return { nodeName: row.nodeName, height };
@@ -194,16 +215,18 @@ export function statusTableWidth(state: StateResponse): number {
   const { columns, rows, widths } = layoutTable(state);
   const lineWidth =
     widths.reduce((sum, width) => sum + width, 0) + GAP * columns.length;
-  const reasonWidth = Math.max(
-    0,
-    ...rows.flatMap((row) =>
-      [...row.reasons.map(reasonText), row.acknowledgement ?? ""].map(
-        (line) => GAP + line.length,
+  return Math.max(
+    lineWidth,
+    ...rows.flatMap(({ reasons, acknowledgement }) => [
+      ...reasons.map(
+        (reason) =>
+          REASON_INDENT + REASON_MARKER.length + reasonText(reason).length,
       ),
-    ),
+      acknowledgement === undefined
+        ? 0
+        : ACK_INDENT.length + acknowledgement.length,
+    ]),
   );
-
-  return Math.max(lineWidth, reasonWidth);
 }
 
 interface Layout {
@@ -333,7 +356,13 @@ function buildRow(
     reasons: [
       ...node.reasons.map((text) => [{ text }]),
       ...(node.endpoints ?? []).map(endpointReason),
-    ],
+    ].map((reason) =>
+      // Tab stops would depend on the terminal column, unlike a space.
+      reason.map((part) => ({
+        ...part,
+        text: part.text.replaceAll("\t", " "),
+      })),
+    ),
   };
   if (node.acknowledged !== undefined) {
     row.acknowledgement = acknowledgementText(node.acknowledged, now);

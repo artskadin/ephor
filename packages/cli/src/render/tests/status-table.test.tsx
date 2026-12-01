@@ -7,6 +7,7 @@ import {
   resolveConfig,
   type StateResponse,
 } from "@ephorate/core";
+import { Box, Text } from "ink";
 import { cleanup, render } from "ink-testing-library";
 import type { ReactElement } from "react";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -456,7 +457,7 @@ describe("StatusTable", () => {
       "30s",
       "30s",
     ]);
-    expect(antilochus[2]).toBe("  system.ports reports a problem");
+    expect(antilochus[2]).toBe("    – system.ports reports a problem");
   });
 
   it("dashes the columns of a probe the node does not have, with no age", () => {
@@ -472,7 +473,7 @@ describe("StatusTable", () => {
     ]);
     expect(cells(german[1])).toEqual(["2m"]);
     expect(german[2]).toBe(
-      "  not reachable from any region, the control group included",
+      "    – not reachable from any region, the control group included",
     );
   });
 
@@ -498,9 +499,11 @@ describe("StatusTable", () => {
     // The old `down` and the disk past its bound are shown, not argued
     // about: the reasons are about the silence, the values speak for
     // themselves, in colour where there is any.
-    expect(hector[2]).toBe("  system last reported 5m ago, expected every 1m");
+    expect(hector[2]).toBe(
+      "    – system last reported 5m ago, expected every 1m",
+    );
     expect(hector[3]).toBe(
-      "  reachability last reported 15m ago, expected every 5m",
+      "    – reachability last reported 15m ago, expected every 5m",
     );
   });
 
@@ -516,8 +519,8 @@ describe("StatusTable", () => {
       "-",
     ]);
     expect(patroclus.slice(1)).toEqual([
-      "  system has not reported yet",
-      "  reachability has not reported yet",
+      "    – system has not reported yet",
+      "    – reachability has not reported yet",
     ]);
     expect(lines).toHaveLength(16);
   });
@@ -596,7 +599,7 @@ describe("StatusTable", () => {
     ]);
     expect(spans(antilochus[1])).toEqual(spans(achilles[1]));
     expect(spans(antilochus[2])).toEqual([
-      ["2", "  system.ports reports a problem"],
+      ["2", "system.ports reports a problem"],
     ]);
     const german = block("german");
     expect(spans(german[0])).toEqual([
@@ -695,7 +698,7 @@ describe("StatusTable in a window narrower than the table", () => {
     expect(cells(stripped(block[0] ?? ""))).toEqual(["! gateway", "unknown"]);
     expect(spans(block[1])).toEqual([["33", "stale 15m"]]);
     expect(spans(block[2])).toEqual([
-      ["2", "  vpn · TCP 203.0.113.10:443 · "],
+      ["2", "vpn · TCP 203.0.113.10:443 · "],
       ["31", "down"],
       ["2", " (stale): no regional result"],
     ]);
@@ -739,6 +742,88 @@ describe("StatusTable in a window narrower than the table", () => {
       wide.slice(0, tableLines).map((line) => line.slice(0, 40).trimEnd()),
     );
     for (const line of narrow) expect(line.length).toBeLessThanOrEqual(40);
+
+    const hector = blockOf(narrow, "hector");
+    const reasons = hector.slice(2);
+    expect(reasons.length).toBeGreaterThan(
+      blockOf(wide, "hector").slice(2).length,
+    );
+    expect(reasons.filter((line) => line.startsWith("    – "))).toHaveLength(2);
+    expect(reasons.every((line) => /^( {4}– | {6})/.test(line))).toBe(true);
+    expect(nodeHeights(state, 40)).toContainEqual({
+      nodeName: "hector",
+      height: hector.length,
+    });
+  });
+
+  it("clips a tall node at the bottom instead of squeezing its wrapped reasons", async () => {
+    const state: StateResponse = {
+      now: NOW,
+      nodes: [
+        {
+          name: "gateway",
+          status: "warn",
+          reachability: null,
+          probes: [],
+          metrics: [],
+          reasons: Array.from(
+            { length: 10 },
+            (_, index) =>
+              `reason ${index}: transport failed; retry the connection later`,
+          ),
+        },
+      ],
+    };
+    const columns = 40;
+    const visibleRows = 10;
+    const full = (
+      await frameOf(<StatusTable state={state} colour={false} />, columns)
+    ).split("\n");
+    const clipped = (
+      await frameOf(
+        <Box flexDirection="column">
+          <StatusTable state={state} colour={false} height={visibleRows} />
+          <Text>Footer</Text>
+        </Box>,
+        columns,
+      )
+    ).split("\n");
+
+    expect(full.length).toBeGreaterThan(visibleRows);
+    expect(full[3]).toMatch(/^ {6}\S/);
+    expect(clipped).toEqual([...full.slice(0, visibleRows), "Footer"]);
+  });
+
+  it("measures and renders tabs in diagnostic text as spaces", async () => {
+    const state: StateResponse = {
+      now: NOW,
+      nodes: [
+        {
+          name: "gateway",
+          status: "warn",
+          reachability: null,
+          probes: [],
+          metrics: [],
+          reasons: ["system probe failing:\trefused (END)"],
+        },
+      ],
+    };
+    const columns = 40;
+    const output = await frameOf(
+      <StatusTable state={state} colour={false} />,
+      columns,
+    );
+    const lines = output.split("\n");
+    const reason = lines
+      .slice(2)
+      .map((line) => line.trim())
+      .join(" ");
+
+    expect(reason).toBe("– system probe failing: refused (END)");
+    expect(lines.every((line) => line.length <= columns)).toBe(true);
+    expect(nodeHeights(state, columns)).toEqual([
+      { nodeName: "gateway", height: lines.length - 1 },
+    ]);
   });
 });
 
@@ -760,7 +845,7 @@ describe("StatusTable with an acknowledgement", () => {
     const antilochus = blockOf(lines, "antilochus");
     expect(cells(antilochus[0])[0]).toBe("! antilochus");
     expect(antilochus[2]).toBe("  acknowledged 2h ago: 443 moved to a sidecar");
-    expect(antilochus[3]).toBe("  system.ports reports a problem");
+    expect(antilochus[3]).toBe("    – system.ports reports a problem");
   });
 
   it("names the sticky kind and the time left, and drops an absent note", () => {
