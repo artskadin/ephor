@@ -12,6 +12,7 @@ import {
   IncidentParamsSchema,
   IncidentReadSchema,
   IncidentUnreadQuerySchema,
+  JournalQuerySchema,
   type Logger,
   MetricsQuerySchema,
   type RemovedAcknowledgementResponse,
@@ -24,6 +25,7 @@ import {
   getHealth,
   getIncident,
   getIncidents,
+  getJournal,
   getMetrics,
   getNode,
   getState,
@@ -87,6 +89,14 @@ export function createApiServer(options: ApiServerOptions): FastifyInstance {
     ...(await getState(options.deps)),
     version,
   }));
+
+  app.get("/api/journal", async (request, reply) => {
+    const query = JournalQuerySchema.safeParse(request.query);
+    if (!query.success)
+      return sendError(reply, 400, describeIssues(query.error));
+    reply.header("Cache-Control", "no-store");
+    return getJournal(options.deps, query.data);
+  });
 
   app.get("/api/incidents", async (request, reply) => {
     const query = IncidentListQuerySchema.safeParse(request.query);

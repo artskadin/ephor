@@ -9,7 +9,10 @@ import type {
   IncidentSubject,
   IncidentSummary,
   IncidentUnreadResponse,
+  JournalEntry,
+  JournalPageFilter,
   ObservationStopReason,
+  RecordedCoverageGap,
 } from "@ephorate/core";
 
 interface ReadRow {
@@ -39,6 +42,21 @@ interface SummaryRow extends IncidentRow {
   event_observed_at: number;
   event_kind: EventRow["event_kind"];
   event_evidence_json: string;
+}
+
+interface JournalIncidentRow extends EventRow {
+  incident_id: number;
+  subject_json: string;
+  first_observed_at: number;
+  read_through_event_id: number | null;
+  updated_at_ms: number;
+}
+
+interface JournalGapRow {
+  id: number;
+  event_kind: "coverage_gap";
+  evidence_json: string;
+  updated_at_ms: number;
 }
 
 const CARD_COLUMNS = `
@@ -112,6 +130,112 @@ export function listIncidents(
       }),
     };
   });
+}
+
+/** The caller pins the event cutoff and reads the page in one transaction. */
+export function listJournal(
+  database: DatabaseSync,
+  filter: JournalPageFilter,
+): { entries: JournalEntry[]; throughEventId: number } {
+  const { from, to, kind, nodeContains, before, limit } = filter;
+  const throughEventId =
+    filter.throughEventId ??
+    (
+      database
+        .prepare("SELECT COALESCE(MAX(id), 0) AS id FROM journal_events")
+        .get() as {
+        id: number;
+      }
+    ).id;
+  const rows = database
+    .prepare(`
+      WITH entries AS (
+        SELECT e.id, e.event_kind, e.evidence_json, e.observed_at,
+               e.observed_at * 1000 AS updated_at_ms,
+               i.id AS incident_id, i.subject_json, i.first_observed_at,
+               i.read_through_event_id
+        FROM incidents AS i
+        JOIN journal_events AS e ON e.id = (
+          SELECT id FROM journal_events
+          WHERE incident_id = i.id AND id <= :throughEventId AND observed_at < :to
+          ORDER BY id DESC LIMIT 1
+        )
+        WHERE :includeIncidents
+          AND i.first_observed_at < :to
+          AND (i.ended_at IS NULL OR i.ended_at >= :from OR i.last_event_id > :throughEventId)
+          AND (:nodeContains IS NULL OR instr(lower(i.node_name), lower(:nodeContains)) > 0)
+          AND (e.observed_at >= :from OR e.event_kind NOT IN ('recovered', 'observation_stopped'))
+        UNION ALL
+        SELECT id, event_kind, evidence_json, observed_at,
+               json_extract(evidence_json, '$.toMs') AS updated_at_ms,
+               NULL, NULL, NULL, NULL
+        FROM journal_events
+        WHERE :includeGaps AND incident_id IS NULL AND event_kind = 'coverage_gap'
+          AND id <= :throughEventId AND observed_at >= :from AND observed_at < :to
+      )
+      SELECT * FROM entries
+      WHERE :beforeEventId IS NULL OR (updated_at_ms, id) < (:beforeUpdatedAtMs, :beforeEventId)
+      ORDER BY updated_at_ms DESC, id DESC
+      LIMIT :limit
+    `)
+    .all({
+      from,
+      to,
+      includeIncidents: kind === "gap" ? 0 : 1,
+      includeGaps: kind === "incident" ? 0 : 1,
+      nodeContains: nodeContains ?? null,
+      throughEventId,
+      beforeUpdatedAtMs: before?.updatedAtMs ?? null,
+      beforeEventId: before?.eventId ?? null,
+      limit,
+    }) as unknown as (JournalIncidentRow | JournalGapRow)[];
+  return { entries: rows.map(journalEntryOf), throughEventId };
+}
+
+function journalEntryOf(row: JournalIncidentRow | JournalGapRow): JournalEntry {
+  if (row.event_kind === "coverage_gap") {
+    const gap = JSON.parse(row.evidence_json) as Omit<
+      RecordedCoverageGap,
+      "id"
+    >;
+    return {
+      kind: "gap",
+      updatedAtMs: row.updated_at_ms,
+      gap: { ...gap, id: row.id },
+    };
+  }
+  const lastEvent = eventOf(row);
+  const state =
+    lastEvent.kind === "recovered" || lastEvent.kind === "observation_stopped"
+      ? lastEvent.kind
+      : "open";
+  const endReason =
+    lastEvent.kind === "recovered"
+      ? "recovery_observed"
+      : lastEvent.kind === "observation_stopped"
+        ? lastEvent.reason
+        : null;
+  return {
+    kind: "incident",
+    updatedAtMs: row.updated_at_ms,
+    incident: {
+      ...cardOf({
+        id: row.incident_id,
+        subject_json: row.subject_json,
+        state,
+        first_observed_at: row.first_observed_at,
+        last_event_at: lastEvent.observedAt,
+        last_event_id: lastEvent.id,
+        read_through_event_id:
+          row.read_through_event_id === null
+            ? null
+            : Math.min(row.read_through_event_id, lastEvent.id),
+        ended_at: state === "open" ? null : lastEvent.observedAt,
+        end_reason: endReason,
+      }),
+      lastEvent,
+    },
+  };
 }
 
 /** The caller keeps the card and event page in one read snapshot. */

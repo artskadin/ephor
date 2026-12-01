@@ -14,6 +14,7 @@ import {
   type IncidentUnreadResponse,
   isMetricStatus,
   type JournalBatch,
+  type JournalPageFilter,
   type Logger,
   type MetricPoint,
   type QueryFilter,
@@ -25,6 +26,7 @@ import { stopUnmonitoredIncidents, writeJournal } from "./journal";
 import {
   getIncident,
   listIncidents,
+  listJournal,
   markIncidentRead,
   unreadIncidents,
 } from "./journal-reader";
@@ -133,6 +135,10 @@ export class SqliteStorage implements Storage {
 
   async listIncidents(filter: IncidentListFilter): Promise<IncidentSummary[]> {
     return listIncidents(this.database, filter);
+  }
+
+  async listJournal(filter: JournalPageFilter) {
+    return this.transaction("BEGIN", () => listJournal(this.database, filter));
   }
 
   async unreadIncidents(withQueue: boolean): Promise<IncidentUnreadResponse> {

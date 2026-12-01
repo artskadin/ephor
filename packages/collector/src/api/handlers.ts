@@ -15,6 +15,10 @@ import {
   type IncidentListResponse,
   JOURNAL_DEFAULT_WINDOW_SECONDS,
   JOURNAL_LIST_DEFAULT_LIMIT,
+  JournalCursorSchema,
+  type JournalPage,
+  type JournalPageFilter,
+  type JournalQuery,
   METRICS_QUERY_DEFAULT_LIMIT,
   METRICS_QUERY_DEFAULT_WINDOW_SECONDS,
   type MetricsQuery,
@@ -55,6 +59,60 @@ function journalWindow(
   const from = query.from ?? Math.max(0, to - JOURNAL_DEFAULT_WINDOW_SECONDS);
   if (from >= to) throw new InvalidQueryError("from must be earlier than to");
   return { from, to };
+}
+
+function journalCursor(cursor: string) {
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+  } catch {
+    throw new InvalidQueryError("invalid journal cursor");
+  }
+  const parsed = JournalCursorSchema.safeParse(value);
+  if (!parsed.success) throw new InvalidQueryError("invalid journal cursor");
+  return parsed.data;
+}
+
+export async function getJournal(
+  deps: ApiDeps,
+  query: JournalQuery,
+): Promise<JournalPage> {
+  const filter: Omit<JournalPageFilter, "limit"> =
+    "cursor" in query
+      ? journalCursor(query.cursor)
+      : {
+          ...journalWindow(deps, query),
+          kind: query.kind,
+          nodeContains: query.nodeContains,
+        };
+  const { from, to, kind, nodeContains } = filter;
+  const limit = query.limit ?? JOURNAL_LIST_DEFAULT_LIMIT;
+  const { entries, throughEventId } = await deps.storage.listJournal({
+    ...filter,
+    limit: limit + 1,
+  });
+  const page = entries.slice(0, limit);
+  const last = page.at(-1);
+  const nextCursor =
+    last !== undefined && entries.length > limit
+      ? Buffer.from(
+          JSON.stringify({
+            from,
+            to,
+            kind,
+            nodeContains,
+            throughEventId,
+            before: {
+              updatedAtMs: last.updatedAtMs,
+              eventId:
+                last.kind === "incident"
+                  ? last.incident.lastEventId
+                  : last.gap.id,
+            },
+          }),
+        ).toString("base64url")
+      : null;
+  return { from, to, entries: page, nextCursor };
 }
 
 export async function getIncidents(

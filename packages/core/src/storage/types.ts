@@ -5,6 +5,7 @@ import type {
   IncidentSummary,
   IncidentUnreadResponse,
 } from "../api/incidents";
+import type { JournalEntry, JournalPageFilter } from "../api/journal";
 import type { IncidentMonitor, JournalBatch } from "../journal/incidents";
 import type { MetricStatus } from "../state/node-state";
 import type { MetricPoint } from "../types/metrics";
@@ -71,6 +72,9 @@ export interface Storage {
   ): Promise<void>;
   /** Ordered by opening id, newest first. `limit` is the fetch limit. */
   listIncidents(filter: IncidentListFilter): Promise<IncidentSummary[]>;
+  listJournal(
+    filter: JournalPageFilter,
+  ): Promise<{ entries: JournalEntry[]; throughEventId: number }>;
   unreadIncidents(withQueue: boolean): Promise<IncidentUnreadResponse>;
   getIncident(
     id: number,

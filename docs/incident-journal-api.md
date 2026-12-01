@@ -12,7 +12,49 @@ The operations are deliberately separate: the list needs one row per
 episode, the detail needs its events, and marking events read changes
 state. The unread count does not fetch either cards or events.
 The endpoint return types and input schemas live in
-[`core/src/api/incidents.ts`](../packages/core/src/api/incidents.ts).
+[`api/incidents.ts`](../packages/core/src/api/incidents.ts) and
+[`api/journal.ts`](../packages/core/src/api/journal.ts).
+
+## `GET /api/journal`: mixed chronology
+
+Returns `{from, to, entries, nextCursor}` with one row per incident episode
+or recorded collector gap end. The first request accepts:
+
+| Query parameter | Meaning |
+| --- | --- |
+| `from`, `to` | Unix seconds, `[from,to)`. The default is the same rolling day as `/api/incidents`, including the collector's current second. |
+| `nodeContains` | Case-insensitive, literal part of a recorded node name. Only incident rows are filtered. |
+| `kind` | `incident` or `gap`. Omit for a mixed list. |
+| `limit` | `1`–`200`, default `50`. |
+
+An incident row is `{kind:"incident", updatedAtMs, incident}`. `incident`
+has the same fields as an incident summary below, projected from the
+last recorded transition strictly before `to`. A recovery or stop at
+`to` is not shown. A recovery at `from` is included, and an episode still
+open from before `from` keeps its actual last transition time. The
+read cursor is capped at this row's last event; the global unread queue
+and incident details are live.
+
+A gap row is `{kind:"gap", updatedAtMs, gap}`. `gap` has the same fields
+as in `/api/coverage-gaps`; `updatedAtMs` is its exact end, including
+milliseconds. Only gap ends in `[from,to)` are listed. For example, a gap
+ending at `from` is listed; a recorded gap crossing `to` is not yet a
+`Gap ended` row for that window. The separate gap API still selects by
+overlap.
+
+Rows are ordered newest first by `updatedAtMs`, breaking ties by
+descending **journal event ID** (the incident's `lastEventId` or the
+gap's `id`). Identify the selected row by its kind and its episode or
+gap ID, not by its index or update time. An episode ID and gap ID can
+have the same number.
+
+For an older page send only `cursor=nextCursor` (and optionally `limit`).
+The opaque cursor fixes the window, filters, position and greatest event
+ID visible on the first page. Newly written events, even backdated ones,
+cannot change order or membership while paging. To include them, start
+again without a cursor. `nextCursor: null` means the list is exhausted.
+Reads neither acknowledge nor mark anything. The existing incident and
+gap routes keep their previous ordering and window semantics.
 
 ## `GET /api/incidents`: list episodes
 

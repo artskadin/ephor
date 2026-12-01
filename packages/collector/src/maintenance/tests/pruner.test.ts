@@ -37,6 +37,9 @@ class FakeStorage implements Storage {
   async listIncidents() {
     return [];
   }
+  async listJournal() {
+    return { entries: [], throughEventId: 0 };
+  }
   async unreadIncidents() {
     return { count: 0 };
   }

@@ -18,9 +18,11 @@ SSH management access and public reachability are separate signals.
   `watch` is closed. A failed measurement is not a measured outage.
   The [SQLite writer](docs/incident-journal.md) records episodes; the
   [API](docs/incident-journal-api.md) and [`watch` Journal tab](docs/watch-journal.md)
-  read them. [Collector-wide gaps](docs/incident-journal.md#collector-wide-gaps)
-  are stored in SQLite and shown separately from incidents in the API
-  and `watch`.
+  read them. The [mixed `/api/journal` endpoint](docs/incident-journal-api.md#get-apijournal-mixed-chronology)
+  already returns episodes and collector-wide gaps in chronological order.
+  `watch` still shows them separately; the next step is the unified
+  table in the [Journal release plan](docs/journal-release-plan.md),
+  followed by the evidence-backed timeline and acceptance.
 - Active `speed` is desirable, but its value, accuracy and traffic cost
   need a separate assessment before choosing a release. `requestFrom`
   remains a proposal.

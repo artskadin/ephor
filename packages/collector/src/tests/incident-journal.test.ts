@@ -567,6 +567,77 @@ describe("collector incident journal", () => {
     ]);
   });
 
+  it("keeps the previous public address and its observed failure in the chronology after replacement", async () => {
+    await start({ host: "203.0.113.10" });
+    ruPassed = 0;
+    await measure("reachability");
+    await measure("reachability");
+    expect(events(incidents("network")[0])).toHaveLength(1);
+    await closeCollector();
+
+    const replacedAt = now;
+    await start({ host: "203.0.113.20" });
+    const reopened = storage;
+    if (reopened === undefined) throw new Error("test storage not open");
+    ruPassed = ruPoints.length;
+    await measure("reachability");
+    const points = await reopened.query({ node: "gateway" });
+    expect(
+      points.filter(({ meta }) => meta?.verdict === "blocked"),
+    ).toHaveLength(2);
+    expect(points).toContainEqual(
+      expect.objectContaining({
+        meta: expect.objectContaining({
+          destination: "203.0.113.20:443",
+          verdict: "ok",
+        }),
+      }),
+    );
+    await reopened.prune(now);
+    expect(await reopened.query({ node: "gateway" })).toEqual([]);
+
+    const before = await reopened.listJournal({
+      from: startTime,
+      to: replacedAt,
+      kind: "incident",
+      limit: 50,
+    });
+    expect(before.entries).toMatchObject([
+      {
+        kind: "incident",
+        incident: {
+          subject: { endpoint: { destination: "203.0.113.10:443" } },
+          state: "open",
+          lastEvent: {
+            observedAt: startTime,
+            kind: "opened",
+            assessment: { evidence: { verdict: "blocked" } },
+          },
+        },
+      },
+    ]);
+    const after = await reopened.listJournal({
+      from: startTime,
+      to: now,
+      kind: "incident",
+      limit: 50,
+    });
+    expect(after.entries).toMatchObject([
+      {
+        kind: "incident",
+        incident: {
+          subject: { endpoint: { destination: "203.0.113.10:443" } },
+          state: "observation_stopped",
+          lastEvent: {
+            observedAt: replacedAt,
+            kind: "observation_stopped",
+            reason: "not_monitored",
+          },
+        },
+      },
+    ]);
+  });
+
   it("separates an unreadable port inventory and a failed SSH session from observed system problems", async () => {
     await start();
     disk = 96;

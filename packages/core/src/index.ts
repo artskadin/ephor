@@ -37,6 +37,14 @@ export {
   NODE_NAME_FRAGMENT_FORM,
 } from "./api/incidents";
 export {
+  JournalCursorSchema,
+  type JournalEntry,
+  type JournalPage,
+  type JournalPageFilter,
+  type JournalQuery,
+  JournalQuerySchema,
+} from "./api/journal";
+export {
   JOURNAL_DEFAULT_WINDOW_SECONDS,
   JOURNAL_LIST_DEFAULT_LIMIT,
 } from "./api/journal-list-query";

@@ -3,6 +3,7 @@ import {
   type IncidentAssessment,
   type IncidentListResponse,
   type IncidentObservation,
+  type JournalPage,
 } from "@ephorate/core";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -115,8 +116,209 @@ describe("incident API with SQLite", () => {
     });
   });
 
+  it("orders the mixed journal by last update and keeps same-second pages stable when new facts arrive", async () => {
+    const observed = NOW - 60;
+    await write("prague", observed - 2);
+    await write("oslo", observed - 1);
+    await write("oslo", observed, critical);
+    await storage.checkpointCoverage({
+      kind: "running",
+      atMs: observed * 1000 + 1,
+      gaps: [{ fromMs: (observed - 10) * 1000, toMs: observed * 1000 + 1 }],
+    });
+    await write("prague", observed, critical);
+
+    const first = await get(`/api/journal?to=${NOW}&limit=1`);
+    expect(first.statusCode).toBe(200);
+    expect(first.headers["cache-control"]).toBe("no-store");
+    const page = first.json<JournalPage>();
+    expect(page.entries).toMatchObject([
+      { kind: "gap", updatedAtMs: observed * 1000 + 1, gap: { id: 4 } },
+    ]);
+
+    await write("prague", observed + 1, healthy);
+    await write("oslo", observed + 2, healthy);
+    await write("new", observed + 3);
+    await storage.checkpointCoverage({
+      kind: "running",
+      atMs: (observed + 10) * 1000,
+      gaps: [{ fromMs: (observed + 4) * 1000, toMs: (observed + 10) * 1000 }],
+    });
+    await write("backdated", observed - 4);
+    await storage.checkpointCoverage({
+      kind: "running",
+      atMs: (observed + 10) * 1000,
+      gaps: [{ fromMs: (observed - 9) * 1000, toMs: (observed - 3) * 1000 }],
+    });
+    now += 60;
+
+    const second = (
+      await get(`/api/journal?cursor=${page.nextCursor}&limit=1`)
+    ).json<JournalPage>();
+    expect(second).toMatchObject({
+      from: page.from,
+      to: NOW,
+      entries: [
+        {
+          kind: "incident",
+          updatedAtMs: observed * 1000,
+          incident: { id: 1, state: "open", lastEvent: { id: 5 } },
+        },
+      ],
+    });
+    const third = (
+      await get(`/api/journal?cursor=${second.nextCursor}&limit=1`)
+    ).json<JournalPage>();
+    expect(third).toMatchObject({
+      from: page.from,
+      to: NOW,
+      nextCursor: null,
+      entries: [
+        {
+          kind: "incident",
+          incident: { id: 2, state: "open", lastEvent: { id: 3 } },
+        },
+      ],
+    });
+    const refreshed = (await get(`/api/journal?to=${NOW}`)).json<JournalPage>();
+    expect(refreshed.entries).toMatchObject([
+      { kind: "gap", gap: { id: 9 } },
+      { kind: "incident", incident: { subject: { nodeName: "new" } } },
+      { kind: "incident", incident: { id: 2, state: "recovered" } },
+      { kind: "incident", incident: { id: 1, state: "recovered" } },
+      { kind: "gap", gap: { id: 4 } },
+      { kind: "gap", gap: { id: 11 } },
+      { kind: "incident", incident: { subject: { nodeName: "backdated" } } },
+    ]);
+  });
+
+  it("projects overlapping episodes and gap ends inside a half-open historical window", async () => {
+    const from = NOW - 80;
+    const to = NOW - 40;
+    await write("ends-before", from - 10);
+    await write("ends-before", from - 1, healthy);
+    await write("recovers-at-from", from - 10);
+    await write("recovers-at-from", from, healthy);
+    await write("quiet-open", from - 20);
+    await write("measured-again", from - 10);
+    await write("measured-again", to - 10, {
+      state: "not_measured",
+      evidence: { kind: "measurement", reason: "timeout" },
+    });
+    await write("measured-again", to - 10, critical);
+    await write("measured-again", to, healthy);
+    await write("starts-at-to", to);
+    await storage.checkpointCoverage({
+      kind: "running",
+      atMs: (to + 2) * 1000,
+      gaps: [
+        { fromMs: (from - 10) * 1000, toMs: from * 1000 },
+        { fromMs: (to - 2) * 1000, toMs: to * 1000 },
+        { fromMs: to * 1000, toMs: (to + 2) * 1000 },
+      ],
+    });
+    expect((await mark(4, 9)).statusCode).toBe(200);
+
+    const page = (
+      await get(`/api/journal?from=${from}&to=${to}`)
+    ).json<JournalPage>();
+    expect(page).toMatchObject({ from, to, nextCursor: null });
+    expect(page.entries).toMatchObject([
+      {
+        kind: "incident",
+        incident: {
+          subject: { nodeName: "measured-again" },
+          state: "open",
+          endedAt: null,
+          endReason: null,
+          lastEvent: {
+            id: 8,
+            kind: "measurement_resumed",
+            assessment: critical,
+          },
+          readThroughEventId: 8,
+          unread: false,
+        },
+      },
+      { kind: "gap", updatedAtMs: from * 1000, gap: { toMs: from * 1000 } },
+      {
+        kind: "incident",
+        incident: {
+          subject: { nodeName: "recovers-at-from" },
+          state: "recovered",
+          endedAt: from,
+          endReason: "recovery_observed",
+        },
+      },
+      {
+        kind: "incident",
+        updatedAtMs: (from - 20) * 1000,
+        incident: { subject: { nodeName: "quiet-open" }, state: "open" },
+      },
+    ]);
+    const old = (
+      await get(`/api/incidents?from=${from}&to=${to}&node=measured-again`)
+    ).json<IncidentListResponse>();
+    expect(old.incidents[0]).toMatchObject({
+      state: "recovered",
+      lastEventId: 9,
+    });
+  });
+
+  it("carries the historical node filter through mixed pages without filtering collector gaps", async () => {
+    await write("old-Oslo", NOW - 3);
+    await storage.checkpointCoverage({
+      kind: "running",
+      atMs: (NOW - 2) * 1000,
+      gaps: [{ fromMs: (NOW - 10) * 1000, toMs: (NOW - 2) * 1000 }],
+    });
+    await write("helsinki", NOW - 1);
+    // Incident 2 and gap event 2 are distinct rows in the unfiltered feed.
+    const all = (await get("/api/journal")).json<JournalPage>();
+    expect(all.entries).toMatchObject([
+      { kind: "incident", incident: { id: 2 } },
+      { kind: "gap", gap: { id: 2 } },
+      { kind: "incident", incident: { id: 1 } },
+    ]);
+
+    const page = (
+      await get("/api/journal?nodeContains=SLO&limit=1")
+    ).json<JournalPage>();
+    expect(page.entries).toMatchObject([{ kind: "gap", gap: { id: 2 } }]);
+    const older = (
+      await get(`/api/journal?cursor=${page.nextCursor}`)
+    ).json<JournalPage>();
+    expect(older.entries).toMatchObject([
+      { kind: "incident", incident: { subject: { nodeName: "old-Oslo" } } },
+    ]);
+    expect(older.nextCursor).toBeNull();
+    const gaps = (
+      await get("/api/journal?kind=gap&nodeContains=missing")
+    ).json<JournalPage>();
+    expect(gaps.entries).toMatchObject([{ kind: "gap", gap: { id: 2 } }]);
+    const incidents = (
+      await get("/api/journal?kind=incident&nodeContains=missing")
+    ).json<JournalPage>();
+    expect(incidents.entries).toEqual([]);
+    expect((await get("/api/incidents/unread?queue=1")).json()).toEqual({
+      count: 2,
+      ids: [2, 1],
+    });
+  });
+
+  it.each([
+    "cursor=bad",
+    "cursor=eyJmcm9tIjo0Mn0",
+    "cursor=bad&from=1",
+    "from=8&to=8",
+    "kind=other",
+  ])("rejects an invalid journal query: %s", async (query) => {
+    expect((await get(`/api/journal?${query}`)).statusCode).toBe(400);
+  });
+
   it.each([
     { method: "GET", url: "/api/incidents?from=bad" },
+    { method: "GET", url: "/api/journal?cursor=bad" },
     { method: "GET", url: "/api/incidents/bad" },
     { method: "GET", url: "/api/incidents/unread" },
     { method: "POST", url: "/api/incidents/1/read" },

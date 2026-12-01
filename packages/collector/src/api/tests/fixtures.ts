@@ -56,6 +56,7 @@ export function storageOf(points: readonly MetricPoint[]): Storage & {
     checkpointCoverage: async () => {},
     listCoverageGaps: async () => [],
     listIncidents: async () => [],
+    listJournal: async () => ({ entries: [], throughEventId: 0 }),
     unreadIncidents: async () => ({ count: 0 }),
     getIncident: async () => undefined,
     markIncidentRead: async () => ({ kind: "unknown_incident" }),
