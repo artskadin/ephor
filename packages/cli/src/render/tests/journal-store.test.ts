@@ -50,24 +50,24 @@ function fixture(
 }
 
 describe("JournalStore", () => {
-  it("loads lazily and uses the collector time and exact history names for filters", async () => {
+  it("loads lazily and keeps the node search and collector time on poll", async () => {
     const { journal, source } = fixture();
     expect(source.incidents).not.toHaveBeenCalled();
     expect(source.coverageGaps).not.toHaveBeenCalled();
     journal.toggle();
     await turn();
     expect(source.incidents).toHaveBeenCalledWith({
-      node: undefined,
+      nodeContains: undefined,
       from: JOURNAL_NOW + 1 - 86_400,
       to: JOURNAL_NOW + 1,
     });
     journal.nextPeriod();
     journal.beginFilter();
-    journal.editFilter("old-name");
+    journal.editFilter("old");
     journal.applyFilter();
     await turn();
     expect(source.incidents).toHaveBeenLastCalledWith({
-      node: "old-name",
+      nodeContains: "old",
       from: JOURNAL_NOW + 1 - 7 * 86_400,
       to: JOURNAL_NOW + 1,
     });
@@ -87,6 +87,13 @@ describe("JournalStore", () => {
         },
       ],
     ]);
+    journal.onPoll(1);
+    await turn();
+    expect(source.incidents).toHaveBeenLastCalledWith({
+      nodeContains: "old",
+      from: JOURNAL_NOW + 1 - 7 * 86_400,
+      to: JOURNAL_NOW + 1,
+    });
     expect(source.markIncidentRead).not.toHaveBeenCalled();
   });
 
@@ -297,7 +304,7 @@ describe("JournalStore", () => {
     journal.move("pageDown", 2);
     await turn();
     expect(request).toHaveBeenLastCalledWith({
-      node: undefined,
+      nodeContains: undefined,
       from: 123,
       to: 456,
       beforeId: 8,
@@ -381,7 +388,7 @@ describe("JournalStore", () => {
     const { journal, source } = fixture({ incidents });
     journal.toggle();
     journal.beginFilter();
-    journal.editFilter("gateway");
+    journal.editFilter("gate");
     journal.applyFilter();
     await turn();
     journal.openSelected();
@@ -391,7 +398,7 @@ describe("JournalStore", () => {
     journal.nextIncident(1);
     await turn();
     expect(incidents).toHaveBeenLastCalledWith({
-      node: "gateway",
+      nodeContains: "gate",
       from: 123,
       to: 456,
       beforeId: 8,
@@ -404,7 +411,7 @@ describe("JournalStore", () => {
     expect(journal.read()).toMatchObject({
       active: true,
       selectedId: 8,
-      node: "gateway",
+      nodeContains: "gate",
     });
     expect(source.markIncidentRead).not.toHaveBeenCalled();
   });

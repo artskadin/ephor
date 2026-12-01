@@ -52,6 +52,7 @@ const GAP = 2;
 const ACK_INDENT = " ".repeat(GAP);
 const REASON_INDENT = 4;
 const REASON_MARKER = "– ";
+const GENERIC_PORT_ISSUE = "system.ports reports a problem";
 
 // Metric ids are named here and nowhere else in the client.
 const COLUMNS: readonly Column[] = [
@@ -254,8 +255,10 @@ function layoutTable(
   state: StateResponse,
   details: DetailsMode = "full",
 ): Layout {
-  const columns = COLUMNS.filter((column) =>
-    state.nodes.some((node) => node.probes.includes(column.probe)),
+  const columns = COLUMNS.filter(
+    (column) =>
+      (details === "full" || column.title !== "PORTS") &&
+      state.nodes.some((node) => node.probes.includes(column.probe)),
   );
   const rows = [...state.nodes]
     .sort(worstFirst)
@@ -401,12 +404,36 @@ function reasonsFor(node: NodeState, details: DetailsMode): TableCell[][] {
   const repeatedReasons = new Set(
     displayedEndpoints.map(endpointProblemReason),
   );
+  const portIssue = portIssueReason(node);
+  if (portIssue !== undefined) repeatedReasons.add(GENERIC_PORT_ISSUE);
   return [
     ...node.reasons
       .filter((reason) => !repeatedReasons.has(reason))
       .map((reason) => [{ text: compactNodeReason(reason) }]),
+    ...(portIssue === undefined ? [] : [[{ text: portIssue }]]),
     ...displayedEndpoints.map((endpoint) => endpointReason(endpoint, details)),
   ];
+}
+
+function portIssueReason(node: NodeState): string | undefined {
+  if (!node.probes.includes("system")) return undefined;
+  const ports = metricView(node, "system.ports");
+  if (
+    ports?.ok !== false ||
+    node.reasons.some((reason) => reason.startsWith("system.ports:"))
+  )
+    return undefined;
+  const detail =
+    typeof ports.meta?.detail === "string" && ports.meta.detail
+      ? ports.meta.detail
+      : portsText(ports);
+  if (detail === "!" && node.reasons.includes(GENERIC_PORT_ISSUE))
+    return undefined;
+  const age =
+    ports.status === "stale"
+      ? ` (stale${ports.ageSeconds === undefined ? "" : ` ${formatDuration(ports.ageSeconds)}`})`
+      : "";
+  return `ports · ${detail === "!" ? "check failed" : detail}${age}`;
 }
 
 function needsEndpointDetail(endpoint: Endpoint): boolean {

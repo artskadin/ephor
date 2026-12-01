@@ -1,4 +1,8 @@
-import type { IncidentEvent, RecordedCoverageGap } from "@ephorate/core";
+import {
+  formatDuration,
+  type IncidentEvent,
+  type RecordedCoverageGap,
+} from "@ephorate/core";
 import { Box, Text, useInput } from "ink";
 import { type ReactElement, useEffect } from "react";
 import wrapAnsi from "wrap-ansi";
@@ -46,8 +50,9 @@ export function JournalView({
   focused,
   onQuit,
 }: JournalProps): ReactElement {
-  const { period, node, list, coverage } = snapshot;
+  const { period, nodeContains, list, coverage } = snapshot;
   const textStyle = terminalStyle(undefined, colour, palette);
+  const filterStyle = terminalStyle("action", colour, palette);
   const detail = pane === "detail" ? snapshot.detail : undefined;
   const browsingGaps = pane === "list" && coverage.open;
   const draft = pane === "list" ? snapshot.draft : undefined;
@@ -61,13 +66,23 @@ export function JournalView({
   const position = detail?.queue
     ? `Unread ${detail.queue.index + 1} of ${detail.queue.ids.length} · `
     : "";
-  const heading = incident
-    ? `${position}#${incident.id} · ${journalSubject(incident.subject)} · ${journalState(incident.state)}${incident.unread ? " · unread" : ""}`
-    : detail
-      ? `${position}Incident #${detail.id}`
-      : browsingGaps
-        ? `Coverage gaps · Period: ${period.label}`
-        : `Node: ${node ?? "all"} · Period: ${period.label}`;
+  const heading = incident ? (
+    `${position}#${incident.id} · ${journalSubject(incident.subject)} · ${journalState(incident.state)}${incident.unread ? " · unread" : ""}`
+  ) : detail ? (
+    `${position}Incident #${detail.id}`
+  ) : (
+    <>
+      {browsingGaps ? (
+        "Collector observation gaps"
+      ) : (
+        <>
+          Node: <Text {...filterStyle}>{nodeContains ?? "all"}</Text>
+        </>
+      )}
+      {" · Period: "}
+      <Text {...filterStyle}>{period.label}</Text>
+    </>
+  );
   const destination = incident && journalDestination(incident.subject);
   const errorLabel = browsingGaps
     ? "Coverage gaps unavailable"
@@ -88,7 +103,7 @@ export function JournalView({
             ["Esc", "close"],
             ["←→", "incident"],
             ["↑↓", "events"],
-            ["r", "refresh"],
+            ["r", "new events"],
             ["q", "quit"],
             ["PgUp/PgDn", "page"],
           ]
@@ -97,7 +112,7 @@ export function JournalView({
               ["Esc", "incidents"],
               ...(gaps.length > 0 ? ([["↑↓", "scroll"]] as const) : []),
               ["p", "period"],
-              ["r", "refresh"],
+              ["r", "reload gaps"],
               ["Tab", "nodes"],
               ["q", "quit"],
               ...(gaps.length > 0 ? ([["PgUp/PgDn", "page"]] as const) : []),
@@ -114,41 +129,51 @@ export function JournalView({
               ["Tab", "nodes"],
               ["q", "quit"],
               ["g", "gaps"],
-              ["r", "refresh"],
+              ["r", "reload list"],
               ...(cards.length ? ([["PgUp/PgDn", "page"]] as const) : []),
             ];
 
   // Reserve the header, footer and feedback before deciding which events fit.
   const width = Math.max(columns, 1);
   const available = Math.max(0, rows - 1);
+  const hasData = detail
+    ? detail.data !== undefined
+    : browsingGaps
+      ? coverage.list !== undefined
+      : list !== undefined;
   const headers = [
     heading,
     ...(draft !== undefined
-      ? [`Node filter: ${terminalText(draft)}_  (empty = all)`]
+      ? [`Node filter: ${terminalText(draft)}_  (name or part; empty = all)`]
       : []),
     ...(destination ? [destination] : []),
     ...(error ? [`${errorLabel}: ${terminalText(error)}`] : []),
     ...(readError ? [terminalText(readError)] : []),
-    ...(loading ? ["Loading…"] : []),
+    ...(loading && !hasData ? ["Loading…"] : []),
   ];
   if (headers.length + 1 < available) {
     if (browsingGaps)
-      headers.push("Collector-wide observation gaps, not node outages.");
+      headers.push("Intervals with no recorded collector activity.");
     else if (pane === "list" && draft === undefined) {
       const latest = coverage.list?.gaps[0];
       const matchesTable =
         !list ||
         (coverage.window?.from === list.from && coverage.window.to === list.to);
-      const preview = !matchesTable
-        ? "loading…"
-        : coverage.error
-          ? "unavailable"
-          : latest
-            ? coverageGapWindow(latest)
+      if (matchesTable && !coverage.error && latest) {
+        const duration = formatDuration((latest.toMs - latest.fromMs) / 1000);
+        headers.push(
+          `Last observation gap: ${duration} · ended ${journalTime(latest.toMs / 1000)}`,
+        );
+      } else {
+        const preview = !matchesTable
+          ? "loading…"
+          : coverage.error
+            ? "unavailable"
             : coverage.list
               ? "none recorded in this period"
               : "loading…";
-      headers.push(`Coverage gaps: ${preview}`);
+        headers.push(`Coverage gaps: ${preview}`);
+      }
     }
   }
   const top = headers.slice(0, available);
@@ -256,7 +281,7 @@ export function JournalView({
       if (detail.data && !content.length && !loading) content = ["No events."];
     } else if (gapPage) {
       content = gapPage.lines;
-      if (!content.length && coverage.list && !loading && !error)
+      if (!content.length && coverage.list && !error)
         content = ["No collector gaps recorded in this period."];
     } else if (cards.length > 0) {
       content = cards.slice(first, first + budget).map((card, index) => {
@@ -271,7 +296,7 @@ export function JournalView({
         );
         return `${cursor} ${unread} #${card.id}  ${journalState(card.state)}  ${journalSubject(card.subject)}  ${preview}`;
       });
-    } else if (list && !loading && !error) {
+    } else if (list && !error) {
       content = ["No incidents recorded in this period."];
     }
   }

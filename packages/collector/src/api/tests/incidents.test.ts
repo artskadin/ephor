@@ -1,6 +1,7 @@
 import {
   createLogger,
   type IncidentAssessment,
+  type IncidentListResponse,
   type IncidentObservation,
 } from "@ephorate/core";
 import type { FastifyInstance } from "fastify";
@@ -198,6 +199,47 @@ describe("incident API with SQLite", () => {
     expect(missing.statusCode).toBe(200);
     expect(missing.json()).toMatchObject({ incidents: [], nextBeforeId: null });
   });
+
+  it("searches recorded node names by literal substring before paginating", async () => {
+    const from = NOW - 100;
+    const to = NOW + 1;
+    await write("old-oslo", from - 20);
+    await write("old-oslo", from - 1, healthy);
+    await write("Oslo", NOW - 4);
+    await write("north-oslo_1", NOW - 3);
+    await write("north-osloX1", NOW - 2);
+    await write("prague", NOW - 1);
+    const path = `/api/incidents?from=${from}&to=${to}`;
+    const names = (page: IncidentListResponse) =>
+      page.incidents.map(({ subject }) => subject.nodeName);
+
+    const response = await get(`${path}&nodeContains=OSL&limit=1`);
+    expect(response.statusCode).toBe(200);
+    const first = response.json<IncidentListResponse>();
+    expect(names(first)).toEqual(["north-osloX1"]);
+    expect(first.nextBeforeId).not.toBeNull();
+    const rest = await get(
+      `${path}&nodeContains=osl&beforeId=${first.nextBeforeId}`,
+    );
+    expect(names(rest.json<IncidentListResponse>())).toEqual([
+      "north-oslo_1",
+      "Oslo",
+    ]);
+
+    const literal = await get(`${path}&nodeContains=_1`);
+    expect(names(literal.json<IncidentListResponse>())).toEqual([
+      "north-oslo_1",
+    ]);
+    const exact = await get(`${path}&node=osl`);
+    expect(exact.json<IncidentListResponse>().incidents).toEqual([]);
+  });
+
+  it.each(["nodeContains=", "nodeContains=%25", "node=Oslo&nodeContains=osl"])(
+    "rejects an invalid or ambiguous node search: %s",
+    async (query) => {
+      expect((await get(`/api/incidents?${query}`)).statusCode).toBe(400);
+    },
+  );
 
   it("paginates by immutable opening id despite new incidents and updates", async () => {
     await write("first", NOW - 3);

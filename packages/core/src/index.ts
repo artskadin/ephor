@@ -34,6 +34,7 @@ export {
   type IncidentSummary,
   IncidentUnreadQuerySchema,
   type IncidentUnreadResponse,
+  NODE_NAME_FRAGMENT_FORM,
 } from "./api/incidents";
 export {
   JOURNAL_DEFAULT_WINDOW_SECONDS,

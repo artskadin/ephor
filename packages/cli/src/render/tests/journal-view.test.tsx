@@ -201,7 +201,7 @@ describe("watch Journal tab", () => {
       terminal.lastFrame()?.includes(text) ?? false;
     await until(() => shows("[i] open unread"));
     expect(terminal.lastFrame()).toMatch(
-      /^\[Nodes\] +Journal +2 unread\n\nNODE/,
+      /^\[Nodes\] {2}Journal \(2 unread\) {2}• \d\d:\d\d:\d\dZ\n\nNODE/,
     );
     expect(terminal.lastFrame()).toContain("all ok");
     expect(terminal.lastFrame()).toContain(
@@ -210,7 +210,7 @@ describe("watch Journal tab", () => {
     terminal.stdin.write("\t");
     await until(() => shows("> * #42"));
     expect(terminal.lastFrame()).toMatch(
-      /^Nodes +\[Journal\] +2 unread\n\nNode:/,
+      /^Nodes {2}\[Journal\] \(2 unread\) {2}• \d\d:\d\d:\d\dZ\n\nNode:/,
     );
     expect(terminal.lastFrame()).not.toContain("[i] open unread");
     expect(terminal.lastFrame()).toContain("[Enter] open");
@@ -268,7 +268,7 @@ describe("watch Journal tab", () => {
     terminal.journal.onPoll(JOURNAL_NOW * 1000 + 1);
     await until(() => !shows("unread unknown"));
     expect(terminal.lastFrame()?.split("\n")[0]).toMatch(
-      /^\[Nodes\] +Journal$/,
+      /^\[Nodes\] {2}Journal {2}• \d\d:\d\d:\d\dZ$/,
     );
     expect(terminal.lastFrame()).not.toContain("0 unread");
     expect(terminal.lastFrame()).not.toContain("[i]");
@@ -282,9 +282,9 @@ describe("watch Journal tab", () => {
     const shows = (text: string) =>
       terminal.lastFrame()?.includes(text) ?? false;
     terminal.stdin.write("\t");
-    await until(() => shows("Coverage gaps: 2027-01-15"));
+    await until(() => shows("Last observation gap: 15s · ended 2027-01-15"));
     terminal.stdin.write("g");
-    await until(() => shows("Coverage gaps · Period: 24h"));
+    await until(() => shows("Collector observation gaps · Period: 24h"));
     terminal.stdin.write("\t");
     await until(() => shows("1 unread") && shows("[i] open unread"));
     terminal.stdin.write("i");
@@ -315,25 +315,33 @@ describe("watch Journal tab", () => {
     const shows = (text: string) =>
       terminal.lastFrame()?.includes(text) ?? false;
     terminal.stdin.write("\t");
-    await until(() => shows("Coverage gaps: 2027-01-15"));
+    await until(() => shows("Last observation gap: 15s · ended 2027-01-15"));
     terminal.stdin.write("g");
     await until(() => shows("Between collector ticks"));
     terminal.stdin.write("j");
     await until(() => shows("Inferred at startup"));
     terminal.stdin.write("\u001b");
-    await until(() => shows("Coverage gaps: 2027-01-15"));
+    await until(() => shows("Last observation gap: 15s · ended 2027-01-15"));
 
     now = bumped;
+    const previousWindow = terminal.journal.read().list;
     terminal.journal.onPoll(bumped);
-    await until(() => shows("Coverage gaps: loading…"));
-    expect(terminal.lastFrame()).not.toContain("2027-01-15");
     const window = { from: bumped + 1 - 86_400, to: bumped + 1 };
+    await until(
+      () => terminal.coverageGaps.mock.lastCall?.[0].to === window.to,
+    );
+    expect(terminal.journal.read().list).toBe(previousWindow);
+    expect(terminal.lastFrame()).toContain(
+      "Last observation gap: 15s · ended 2027-01-15",
+    );
+    expect(terminal.lastFrame()).not.toContain("Loading…");
     expect(terminal.coverageGaps).toHaveBeenLastCalledWith({
       ...window,
       beforeId: undefined,
     });
     rolled.resolve(journalGapPage(window));
     await until(() => shows("Coverage gaps: none recorded in this period"));
+    expect(terminal.journal.read().list).toMatchObject(window);
     expect(terminal.mark).not.toHaveBeenCalled();
   });
 
@@ -363,18 +371,103 @@ describe("watch Journal tab", () => {
       terminal.journal.onPoll(++now);
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(terminal.coverageGaps).toHaveBeenCalledTimes(index + 1);
-      expect(terminal.journal.read().list).toMatchObject({ from, to });
+      if (index > 0) expect(terminal.journal.read().list?.to).toBeLessThan(to);
 
       const gap = journalGap(index + 1, (to - 1) * 1000);
       reply.resolve(journalGapPage(query, [gap]));
-      const end = new Date(gap.toMs)
-        .toISOString()
-        .replace("T", " ")
-        .replace(".000Z", "Z");
-      await until(() => terminal.lastFrame()?.includes(`→ ${end}`) ?? false);
-      expect(terminal.lastFrame()).not.toContain("Coverage gaps: loading");
+      await until(
+        () => terminal.journal.read().coverage.list?.gaps[0]?.id === gap.id,
+      );
+      expect(terminal.journal.read().list).toMatchObject({ from, to });
       if (index + 1 < replies.length) terminal.journal.onPoll(++now);
     }
+  });
+
+  it("keeps the previous journal window when opening and closing gaps interrupts a poll", async () => {
+    let now = JOURNAL_NOW;
+    const pending = Promise.withResolvers<CoverageGapListResponse>();
+    const terminal = watching({
+      collectorNow: () => now,
+      coverageGaps: async (query) =>
+        query.to === JOURNAL_NOW + 2
+          ? pending.promise
+          : journalGapPage(query, [journalGap(20)]),
+    });
+    const shows = (text: string) =>
+      terminal.lastFrame()?.includes(text) ?? false;
+    terminal.stdin.write("\t");
+    await until(() => shows("Last observation gap:"));
+    terminal.journal.onPoll(++now);
+    await until(() => terminal.coverageGaps.mock.calls.length === 2);
+    terminal.stdin.write("g");
+    await until(() => shows("Between collector ticks"));
+    terminal.stdin.write("\u001b");
+    await until(() => shows("Last observation gap:"));
+
+    pending.resolve(journalGapPage({ to: now + 1 }));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(terminal.journal.read().list?.to).toBe(JOURNAL_NOW + 1);
+    expect(terminal.coverageGaps).toHaveBeenCalledTimes(2);
+    expect(shows("Last observation gap:")).toBe(true);
+
+    terminal.journal.onPoll(++now);
+    await until(() => terminal.journal.read().list?.to === now + 1);
+    expect(terminal.journal.read().coverage.list?.to).toBe(now + 1);
+  });
+
+  it("keeps invalid filter feedback when an earlier poll finishes", async () => {
+    const pending = Promise.withResolvers<CoverageGapListResponse>();
+    const terminal = watching({
+      coverageGaps: vi
+        .fn<JournalSource["coverageGaps"]>()
+        .mockImplementationOnce(async (query) => journalGapPage(query))
+        .mockReturnValueOnce(pending.promise),
+    });
+    const shows = (text: string) =>
+      terminal.lastFrame()?.includes(text) ?? false;
+    terminal.stdin.write("\t");
+    await until(() => shows("Coverage gaps: none recorded"));
+    terminal.journal.onPoll(JOURNAL_NOW + 1);
+    await until(() => terminal.coverageGaps.mock.calls.length === 2);
+    terminal.stdin.write("n");
+    await until(() => shows("Node filter:"));
+    terminal.stdin.write("bad/name");
+    terminal.stdin.write("\r");
+    await until(() => shows("Use a node name"));
+
+    pending.resolve(journalGapPage());
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(terminal.journal.read().error).toContain("Use a node name");
+    expect(shows("Node filter: bad/name")).toBe(true);
+    expect(shows("Use a node name")).toBe(true);
+  });
+
+  it("reloads the journal on r without waiting for a background gap preview", async () => {
+    let now = JOURNAL_NOW;
+    const pending = Promise.withResolvers<CoverageGapListResponse>();
+    const terminal = watching({
+      collectorNow: () => now,
+      coverageGaps: vi
+        .fn<JournalSource["coverageGaps"]>()
+        .mockImplementation(async (query) => journalGapPage(query))
+        .mockImplementationOnce(async (query) => journalGapPage(query))
+        .mockReturnValueOnce(pending.promise),
+    });
+    terminal.stdin.write("\t");
+    await until(
+      () => terminal.journal.read().coverage.list?.to === JOURNAL_NOW + 1,
+    );
+    terminal.journal.onPoll(++now);
+    await until(() => terminal.coverageGaps.mock.calls.length === 2);
+    now++;
+    terminal.stdin.write("r");
+    await until(() => terminal.journal.read().coverage.list?.to === now + 1);
+    expect(terminal.incidents).toHaveBeenCalledTimes(3);
+
+    pending.resolve(journalGapPage({ to: now }, [journalGap(20)]));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(terminal.journal.read().list?.to).toBe(now + 1);
+    expect(terminal.journal.read().coverage.list?.to).toBe(now + 1);
   });
 
   it("shows collector gaps separately, pages them read-only, and returns to the incident row", async () => {
@@ -391,7 +484,7 @@ describe("watch Journal tab", () => {
       terminal.lastFrame()?.includes(text) ?? false;
     expect(terminal.coverageGaps).not.toHaveBeenCalled();
     terminal.stdin.write("\t");
-    await until(() => shows("Coverage gaps: 2027-01-15"));
+    await until(() => shows("Last observation gap: 15s · ended 2027-01-15"));
     terminal.stdin.write("n");
     await until(() => shows("Node filter:"));
     terminal.stdin.write("retired");
@@ -404,7 +497,7 @@ describe("watch Journal tab", () => {
     terminal.stdin.write("g");
     await until(() => shows("Between collector ticks"));
     expect(terminal.lastFrame()).toContain(
-      "Collector-wide observation gaps, not node outages.",
+      "Intervals with no recorded collector activity.",
     );
     expect(terminal.lastFrame()).toMatch(
       /Between collector ticks\n\n\[Esc\] incidents/,
@@ -466,7 +559,7 @@ describe("watch Journal tab", () => {
     await until(() => terminal.lastFrame()?.includes("Node: q-old") ?? false);
     expect(terminal.quit).not.toHaveBeenCalled();
     expect(terminal.incidents).toHaveBeenLastCalledWith({
-      node: "q-old",
+      nodeContains: "q-old",
       from: JOURNAL_NOW + 1 - 7 * 86_400,
       to: JOURNAL_NOW + 1,
     });
@@ -499,7 +592,7 @@ describe("watch Journal tab", () => {
     terminal.stdin.write("\u007f");
     terminal.stdin.write("\r");
     await until(() => shows("Node: helsinki"));
-    expect(terminal.incidents.mock.lastCall?.[0].node).toBe("helsinki");
+    expect(terminal.incidents.mock.lastCall?.[0].nodeContains).toBe("helsinki");
     terminal.stdin.write("n");
     await until(() => shows("Node filter: helsinki_"));
     terminal.stdin.write("\u001b");
@@ -702,10 +795,112 @@ describe("watch Journal tab", () => {
     );
     const frame = terminal.lastFrame() ?? "";
     expect(frame).toContain(
-      "[Esc] incidents · [p] period · [r] refresh · [Tab] nodes · [q] quit",
+      "[Esc] incidents · [p] period · [r] reload gaps · [Tab] nodes · [q] quit",
     );
     expect(frame).not.toContain("[↑↓] scroll");
     expect(frame).not.toContain("[PgUp/PgDn] page");
+  });
+
+  it("leaves an empty gap list visible while polling a new window", async () => {
+    let now = JOURNAL_NOW;
+    const next = Promise.withResolvers<CoverageGapListResponse>();
+    const terminal = watching({
+      collectorNow: () => now,
+      coverageGaps: async (query) =>
+        query.to === JOURNAL_NOW + 1 ? journalGapPage(query) : next.promise,
+    });
+    const shows = (text: string) =>
+      terminal.lastFrame()?.includes(text) ?? false;
+    terminal.stdin.write("\t");
+    await until(() => shows("Coverage gaps: none recorded"));
+    terminal.stdin.write("g");
+    await until(() => shows("No collector gaps recorded in this period."));
+    now++;
+    terminal.journal.onPoll(now);
+    await until(() => terminal.coverageGaps.mock.lastCall?.[0].to === now + 1);
+    expect(terminal.lastFrame()).not.toContain("Loading…");
+    expect(terminal.lastFrame()).toContain(
+      "No collector gaps recorded in this period.",
+    );
+    next.resolve(journalGapPage({ to: now + 1 }, [journalGap(7)]));
+    await until(() => shows("Between collector ticks"));
+  });
+
+  it.each(["poll", "preview"] as const)(
+    "reloads gaps on r before a pending %s finishes",
+    async (mode) => {
+      let now = JOURNAL_NOW;
+      const pending = Promise.withResolvers<CoverageGapListResponse>();
+      const coverageGaps = vi.fn<JournalSource["coverageGaps"]>();
+      if (mode === "poll")
+        coverageGaps.mockImplementationOnce(async (query) =>
+          journalGapPage(query),
+        );
+      coverageGaps
+        .mockReturnValueOnce(pending.promise)
+        .mockImplementationOnce(async (query) =>
+          journalGapPage(query, [journalGap(20)]),
+        );
+      const terminal = watching({
+        collectorNow: () => now,
+        coverageGaps,
+      });
+      const shows = (text: string) =>
+        terminal.lastFrame()?.includes(text) ?? false;
+      terminal.stdin.write("\t");
+      await until(() => coverageGaps.mock.calls.length === 1);
+      if (mode === "poll")
+        await until(() => shows("Coverage gaps: none recorded"));
+      terminal.stdin.write("g");
+      await until(() => shows("Collector observation gaps"));
+      if (mode === "poll") {
+        await until(() => shows("No collector gaps recorded in this period."));
+        terminal.journal.onPoll(++now);
+        await until(() => coverageGaps.mock.calls.length === 2);
+      }
+
+      terminal.stdin.write("r");
+      await until(() => shows("Between collector ticks"));
+      expect(coverageGaps).toHaveBeenCalledTimes(mode === "poll" ? 3 : 2);
+
+      pending.resolve(
+        journalGapPage({ to: now + 1 }, [
+          journalGap(9, JOURNAL_NOW * 1000, "restart"),
+        ]),
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(
+        terminal.journal.read().coverage.list?.gaps.map(({ id }) => id),
+      ).toEqual([20]);
+      expect(shows("Inferred at startup")).toBe(false);
+    },
+  );
+
+  it("keeps the selected gap on reopening after an incident list poll", async () => {
+    let now = JOURNAL_NOW;
+    const terminal = watching({
+      collectorNow: () => now,
+      coverageGaps: async (query) =>
+        journalGapPage(query, [
+          journalGap(20),
+          journalGap(11, JOURNAL_NOW * 1000 - 60_000, "restart"),
+        ]),
+    });
+    const shows = (text: string) =>
+      terminal.lastFrame()?.includes(text) ?? false;
+    terminal.stdin.write("\t");
+    await until(() => shows("Last observation gap:"));
+    terminal.stdin.write("g");
+    await until(() => shows("Between collector ticks"));
+    terminal.stdin.write("j");
+    await until(() => terminal.journal.read().coverage.selectedId === 11);
+    terminal.stdin.write("\u001b");
+    await until(() => shows("Last observation gap:"));
+    terminal.journal.onPoll(++now);
+    await until(() => terminal.journal.read().coverage.window?.to === now + 1);
+    terminal.stdin.write("g");
+    await until(() => shows("Inferred at startup"));
+    expect(terminal.journal.read().coverage.selectedId).toBe(11);
   });
 
   it("distinguishes an empty history from a collector that cannot answer", async () => {

@@ -4,11 +4,12 @@ import {
   type ReactElement,
   useEffect,
   useReducer,
+  useState,
   useSyncExternalStore,
 } from "react";
 import type { NotifyLevel } from "../notify/transitions";
 import { collectorVersionWarning } from "../remote-version";
-import { clock } from "./clock";
+import { utcClock } from "./clock";
 import type { JournalStore } from "./journal-store";
 import { terminalText } from "./journal-text";
 import { JournalView } from "./journal-view";
@@ -113,6 +114,7 @@ function TabbedWatch(
         unread={unread}
         colour={props.colour}
         palette={props.palette}
+        columns={props.columns}
       />
       <Box flexDirection="column" marginTop={tabMargin}>
         {snapshot.active ? (
@@ -165,27 +167,45 @@ function WatchTabs({
   unread,
   colour,
   palette,
+  columns,
 }: {
   journalActive: boolean;
   unread: number | undefined;
   colour: boolean;
   palette: WatchPalette | undefined;
+  columns: number;
 }): ReactElement {
   const accent = terminalStyle("action", colour, palette);
   const text = terminalStyle(undefined, colour, palette);
-  const badge = unread === undefined ? "unread unknown" : `${unread} unread`;
+  const muted = terminalStyle("muted", colour, palette);
+  const nodesTab = journalActive ? "Nodes" : "[Nodes]";
+  const journalTab = journalActive ? "[Journal]" : "Journal";
+  const badge =
+    unread === 0
+      ? ""
+      : unread === undefined
+        ? "(unread unknown)"
+        : `(${unread} unread)`;
+  const gap = "  ";
+  const [time, setTime] = useState(() => utcClock(Date.now()));
+  useEffect(() => {
+    const timer = setInterval(() => setTime(utcClock(Date.now())), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const clockLabel = `• ${time}`;
+  const tabsWidth = [
+    nodesTab,
+    badge ? `${journalTab} ${badge}` : journalTab,
+  ].join(gap).length;
+  const showClock = tabsWidth + gap.length + clockLabel.length <= columns;
   return (
     <Text wrap="truncate">
-      <Text {...(journalActive ? text : accent)}>
-        {journalActive ? "Nodes" : "[Nodes]"}
-      </Text>
-      {"  "}
-      <Text {...(journalActive ? accent : text)}>
-        {journalActive ? "[Journal]" : "Journal"}
-      </Text>
-      {unread !== 0 && (
+      <Text {...(journalActive ? text : accent)}>{nodesTab}</Text>
+      {gap}
+      <Text {...(journalActive ? accent : text)}>{journalTab}</Text>
+      {badge && (
         <>
-          {"  "}
+          {" "}
           <Text
             {...terminalStyle(
               unread === undefined ? "muted" : "unread",
@@ -193,8 +213,14 @@ function WatchTabs({
               palette,
             )}
           >
-            {` ${badge} `}
+            {badge}
           </Text>
+        </>
+      )}
+      {showClock && (
+        <>
+          {gap}
+          <Text {...muted}>{clockLabel}</Text>
         </>
       )}
     </Text>
@@ -276,13 +302,13 @@ function NodesWatch(
   const heights = nodeHeights(state, columns, "compact");
   const total = heights.length;
   const banner = outage
-    ? `${OUTAGE_TITLE[outage.kind]} · showing last snapshot from ${clock(updatedMs)}`
+    ? `${OUTAGE_TITLE[outage.kind]} · showing last snapshot from ${utcClock(updatedMs)}`
     : undefined;
   const address = `collector at ${terminalText(apiUrl)}`;
   const tail =
     (outage
-      ? `${address} · polls failing since ${clock(outage.sinceMs)}\n${outage.message.split("\n").map(terminalText).join("\n")}`
-      : `${address} · updated ${clock(updatedMs)}`) +
+      ? `${address} · polls failing since ${utcClock(outage.sinceMs)}\n${outage.message.split("\n").map(terminalText).join("\n")}`
+      : `${address} · updated ${utcClock(updatedMs)}`) +
     (props.notifyOn === "critical"
       ? " · notify: critical and stale only"
       : "") +

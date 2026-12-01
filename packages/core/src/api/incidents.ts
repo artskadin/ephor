@@ -12,10 +12,18 @@ import {
 } from "./journal-list-query";
 
 export const INCIDENT_EVENTS_DEFAULT_LIMIT = 100;
+export const NODE_NAME_FRAGMENT_FORM = /^[a-z0-9_-]+$/i;
 
 export const IncidentListQuerySchema = JournalListQuerySchema.safeExtend({
   node: z.string().regex(NODE_NAME_FORM, "letters, digits, - and _").optional(),
-});
+  nodeContains: z
+    .string()
+    .regex(NODE_NAME_FRAGMENT_FORM, "letters, digits, - and _")
+    .optional(),
+}).refine(
+  ({ node, nodeContains }) => node === undefined || nodeContains === undefined,
+  "Use either node or nodeContains",
+);
 
 export const IncidentParamsSchema = z.object({ id: PositiveId }).strict();
 

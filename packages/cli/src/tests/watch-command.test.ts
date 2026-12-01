@@ -19,6 +19,7 @@ import { closedPortUrl, stateOf, TOKEN } from "./test-server";
 const ENTER_ALTERNATE_SCREEN = "\u001b[?1049h";
 const LEAVE_ALTERNATE_SCREEN = "\u001b[?25h\u001b[?1049l";
 const CLEAR_SCREEN = "\u001b[2J\u001b[H";
+const END_SYNCHRONIZED_UPDATE = "\u001b[?2026l";
 
 /** Both refusals happen before ink is asked to draw anything. */
 function refusing(isTerminal: boolean, apiUrl: string) {
@@ -168,12 +169,16 @@ describe("runWatch", () => {
     const bottom = (rows: number, columns: number) =>
       `\u001b7\u001b[${rows};1H\u001b[48;2;244;242;235m${" ".repeat(columns)}\u001b[49m\u001b8`;
     try {
-      await until(() => terminal.output().includes(bottom(32, 80)));
+      await until(() =>
+        terminal.output().includes(bottom(32, 80) + END_SYNCHRONIZED_UPDATE),
+      );
       const before = terminal.writes.length;
       terminal.stdout.columns = 64;
       terminal.stdout.rows = 18;
       terminal.stdout.emit("resize");
-      await until(() => terminal.output().includes(bottom(18, 64)));
+      await until(() =>
+        terminal.output().includes(bottom(18, 64) + END_SYNCHRONIZED_UPDATE),
+      );
       const resized = terminal.writes.slice(before).join("");
       expect(resized).toContain(CLEAR_SCREEN);
       expect(resized).not.toContain("\u001b[3J");
@@ -184,6 +189,138 @@ describe("runWatch", () => {
     }
     expect(terminal.output().endsWith(LEAVE_ALTERNATE_SCREEN)).toBe(true);
     expect(chalk.level).toBe(beforeColour);
+  });
+
+  it.each([
+    { mode: "Graphite", colour: true, theme: "dark" },
+    { mode: "terminal", colour: true, theme: "terminal" },
+    { mode: "plain", colour: false, theme: undefined },
+  ] as const)(
+    "keeps the final cell on a clock tick in $mode and erases shorter tails",
+    async ({ mode, colour, theme }) => {
+      const terminal = fakeTerminal(40);
+      terminal.stdout.getColorDepth = () => 24;
+      const address = "http://127.0.0.1:31556";
+      const state = stateOf({ name: "achilles", status: "ok" });
+      const finished = runWatch({
+        ...refusing(true, address),
+        intervalMs: 60_000,
+        source: { apiUrl: address, state: async () => state },
+        journalSource: {
+          coverageGaps: async (query) => journalGapPage(query),
+          incidents: async () => ({
+            from: 0,
+            to: 1,
+            incidents: [],
+            nextBeforeId: null,
+          }),
+          unreadIncidents: async () => ({ count: 9 }),
+          incident: async (id) => journalDetail(id, []),
+          markIncidentRead: async () => ({
+            readThroughEventId: null,
+            unread: false,
+          }),
+        },
+        stdout: terminal.stdout,
+        stdin: terminal.stdin,
+        colour,
+        theme,
+      });
+      const clockText = /9 unread\).*?• (\d\d:\d\d:\d\dZ)/g;
+      const clockValues = () =>
+        new Set(
+          Array.from(terminal.output().matchAll(clockText), ([, time]) => time),
+        );
+      try {
+        await until(
+          () =>
+            terminal.output().includes("achilles") && clockValues().size > 0,
+        );
+        const before = terminal.writes.length;
+        await until(() => clockValues().size > 1);
+        const delta = terminal.writes.slice(before).join("");
+        expect(delta).toContain("[Nodes]");
+        expect(delta).not.toContain("achilles");
+        expect(delta).not.toContain("\u001b[2K");
+        expect(delta).not.toContain("\u001b[K");
+        if (mode === "Graphite") {
+          expect(delta).toContain(`\u001b8${END_SYNCHRONIZED_UPDATE}`);
+        } else {
+          const beforeTab = terminal.writes.length;
+          terminal.stdin.write("\t");
+          await until(() =>
+            terminal.writes.slice(beforeTab).join("").includes("Period:"),
+          );
+          const heading = terminal.writes
+            .slice(beforeTab)
+            .join("")
+            .split("\n")
+            .find((line) => line.includes("Period:"));
+          expect(heading).toContain("\u001b[K");
+        }
+      } finally {
+        terminal.stdin.write("q");
+        await finished;
+      }
+    },
+  );
+
+  it("only marks events from a new frame after resizing away and back", async () => {
+    const terminal = fakeTerminal(100);
+    const address = "http://127.0.0.1:31556";
+    const state = stateOf({ name: "gateway", status: "ok" });
+    const event = journalEvent(14, 97);
+    const requested = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<ReturnType<typeof journalDetail>>();
+    const outputAtRead: string[] = [];
+    const finished = runWatch({
+      ...refusing(true, address),
+      source: { apiUrl: address, state: async () => state },
+      journalSource: {
+        coverageGaps: async (query) => journalGapPage(query),
+        incidents: async () => ({
+          from: 0,
+          to: 1,
+          incidents: [journalCard(8, event)],
+          nextBeforeId: null,
+        }),
+        unreadIncidents: async () => ({ count: 1 }),
+        incident: () => {
+          requested.resolve();
+          return reply.promise;
+        },
+        markIncidentRead: async (_id, throughEventId) => {
+          outputAtRead.push(terminal.output());
+          return { readThroughEventId: throughEventId, unread: false };
+        },
+      },
+      stdout: terminal.stdout,
+      stdin: terminal.stdin,
+    });
+    try {
+      await until(() => terminal.output().includes("[Nodes]"));
+      terminal.stdin.write("\t");
+      await until(() => terminal.output().includes("> * #8"));
+      terminal.stdin.write("\r");
+      await requested.promise;
+      const before = terminal.output().length;
+
+      terminal.stdout.columns = 80;
+      terminal.stdout.emit("resize");
+      terminal.stdout.columns = 100;
+      terminal.stdout.emit("resize");
+      reply.resolve(journalDetail(8, [event]));
+      await until(() => outputAtRead.length > 0);
+
+      const written = outputAtRead[0]?.slice(before) ?? "";
+      expect(written).toContain(CLEAR_SCREEN);
+      expect(written.indexOf(CLEAR_SCREEN)).toBeLessThan(
+        written.indexOf("Changed: 97%"),
+      );
+    } finally {
+      terminal.stdin.write("q");
+      await finished;
+    }
   });
 
   it("quits the screen immediately but waits for shown events from the previous card", async () => {

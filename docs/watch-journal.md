@@ -25,15 +25,22 @@ The branded background only applies inside the alternate screen that
 
 ## Reading the node table
 
+The clock after the Journal tab and its unread badge shows the current
+UTC time from the computer.
+`updated` below Nodes is the time of the last successful poll.
+The clock, poll times, and Journal timestamps all use `Z` for UTC.
+
 The line below each node's values shows how old the measurements are.
 An age such as `stale 5m` marks a measurement that is too old to be
-current, even in `--plain`. The same table is used by `status` and
-`check`. A green `ok` in `REACH` summarizes confirmed reachability of the
+current, even in `--plain`. `status` and `check` also show measurement
+ages. A green `ok` in `REACH` summarizes confirmed reachability of the
 configured public endpoints; it does not confirm a working VPN tunnel.
 Nodes shows details for endpoint problems, stale measurements, and gaps
 in the reported results. Use `ephor status` to see the full country
 breakdown for every endpoint, including successful ones. In a count
 like `RU 0/3`, the denominator is the number of reporting points.
+Nodes shows port problems under the node; `ephor status` also lists
+listening ports.
 
 | Key | Journal list |
 | --- | --- |
@@ -41,30 +48,37 @@ like `RU 0/3`, the denominator is the number of reporting points.
 | `PgUp` / `PgDn` | Move by a screen of cards. |
 | `Enter` | Open the selected card over the table. |
 | `g` | Browse collector-wide observation gaps. |
-| `n` | Enter an exact node name, including an old name from the journal. An empty field selects all nodes. `Enter` applies, `Esc` cancels, `Ctrl-U` clears the field. `Tab` does not switch tabs while editing. |
+| `n` | Search recorded node names by any part, ignoring case. This also finds old node names. An empty field selects all nodes. `Enter` applies, `Esc` cancels, `Ctrl-U` clears the field. `Tab` does not switch tabs while editing. |
 | `p` | Cycle the rolling `24h`, `7d`, and `30d` windows. |
-| `r` | Reload the newest page with the same filters. |
+| `r` | Reload the newest incident page with the same filters. Inside a card, check for new events. In the gap list, reload the newest gap page. |
 | `Tab` | Go back to Nodes. |
 | `q` / `Ctrl-C` | Quit. In the node-name field, `q` is text. |
 
-The first page refreshes on the watch poll. Once older pages are loaded
-they keep their window and position; `r` returns to the newest page.
+The first page refreshes on the watch poll and stays visible while
+waiting for its replacement. Once older pages are loaded they keep
+their window and position; `r` returns to the newest page.
+Searching by node name requires a collector that supports `nodeContains`.
 
 ## Collector-wide observation gaps
 
-The `Coverage gaps` line previews the most recently recorded gap in the
-selected period. Press **`g`** for a separate list with the original
-start and end times (UTC). **`↑` / `↓`** or **`PgUp` / `PgDn`** browse
+`Last observation gap` gives the duration and end time of the latest
+interval without recorded collector activity in the selected period.
+Press **`g`** for a separate list with the recorded start and end
+times (UTC) and how each gap was detected.
+**`↑` / `↓`** or **`PgUp` / `PgDn`** browse
 it and load older pages; **`r`** reloads the newest gap page. **`Esc`**
 returns to the incident list at the same selection. Leaving the gap
 list discards its older pages; the preview follows the incident table's
 window rather than the one used to browse those pages. Automatic refresh
-waits for the current preview request before advancing that window;
-**`p`** changes the period for both lists immediately. The node filter
-only affects incidents.
+updates the incident list and its gap preview together. **`p`** changes
+the period for both lists immediately. The node filter only affects
+incidents.
 
-A gap describes the collector's observation, not an outage or recovery
-on a node. It has no unread marker and does not affect the Nodes count.
+A gap detected at startup spans the last saved collector activity and
+startup; the saved time is not the exact time the collector stopped.
+A gap between collector ticks means a timer callback arrived late
+while the process was running. A gap has no unread marker and says
+nothing about whether a monitored node was reachable during that time.
 An empty list says no gaps were recorded in that period. If the
 [gap API](incident-journal-api.md#get-apicoverage-gaps-collector-wide-observation-gaps)
 is unavailable (for example, on an older collector), Journal says so
@@ -78,7 +92,7 @@ It is hidden at zero; `unread unknown` means the count is not available.
 In Nodes, the keys below the table explain what you can do:
 
 ```text
-[Nodes]  Journal   3 unread
+[Nodes]  Journal (3 unread)  • 19:05:03Z
 ...
 [Tab] journal · [i] open unread · [q] quit
 ```

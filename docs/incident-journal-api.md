@@ -19,6 +19,7 @@ The endpoint return types and input schemas live in
 | Query parameter | Meaning |
 | --- | --- |
 | `node` | Exact recorded node name. An old name still works after the node leaves the config. No matching episodes is `200` with an empty array. |
+| `nodeContains` | Case-insensitive substring of the recorded node name. Letters, digits, `-` and `_` are matched literally. Cannot be combined with `node`. |
 | `from`, `to` | Unix seconds. `from` is inclusive, `to` exclusive. By default `to` is the server's current second plus one, and `from` is one day before `to`, clamped at the epoch. |
 | `limit` | How many cards to return, `1`–`200`, default `50`. |
 | `beforeId` | Optional cursor: return only incidents with a smaller opening ID. |

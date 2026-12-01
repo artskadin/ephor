@@ -19,6 +19,7 @@ export interface QueryFilter {
 
 export interface IncidentListFilter {
   node?: string | undefined;
+  nodeContains?: string | undefined;
   from: number;
   to: number;
   beforeId?: number | undefined;

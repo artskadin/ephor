@@ -117,7 +117,7 @@ describe("Watch", () => {
     expect(lastFrame()).toContain("achilles");
     expect(lastFrame()).not.toContain("! achilles");
     expect(lastFrame()?.replace(/\s+/g, " ")).toMatch(
-      /nodes 1–1 of 1 · all ok · collector at http:\/\/127\.0\.0\.1:31556 · updated \d\d:\d\d:\d\d \[q\] quit/,
+      /nodes 1–1 of 1 · all ok · collector at http:\/\/127\.0\.0\.1:31556 · updated 08:00:00Z \[q\] quit/,
     );
 
     await until(() => lastFrame()?.includes("! achilles") ?? false);
@@ -140,7 +140,7 @@ describe("Watch", () => {
     await until(() => lastFrame()?.includes("Collector unreachable") ?? false);
 
     expect(lastFrame()).toMatch(
-      /^Collector unreachable · showing last snapshot from \d\d:\d\d:\d\d\nNODE/,
+      /^Collector unreachable · showing last snapshot from \d\d:\d\d:\d\dZ\nNODE/,
     );
     expect(lastFrame()).toContain("achilles");
     expect(lastFrame()).toContain("current node state unknown");

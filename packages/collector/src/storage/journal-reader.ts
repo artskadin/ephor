@@ -78,6 +78,10 @@ export function listIncidents(
     conditions.push("i.node_name = ?");
     params.push(filter.node);
   }
+  if (filter.nodeContains !== undefined) {
+    conditions.push("instr(lower(i.node_name), lower(?)) > 0");
+    params.push(filter.nodeContains);
+  }
   if (filter.beforeId !== undefined) {
     conditions.push("i.id < ?");
     params.push(filter.beforeId);

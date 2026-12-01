@@ -65,6 +65,7 @@ export async function getIncidents(
   const limit = query.limit ?? JOURNAL_LIST_DEFAULT_LIMIT;
   const fetched = await deps.storage.listIncidents({
     node: query.node,
+    nodeContains: query.nodeContains,
     from,
     to,
     beforeId: query.beforeId,

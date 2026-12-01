@@ -834,6 +834,55 @@ describe("StatusTable in a window narrower than the table", () => {
 });
 
 describe("StatusTable compact details", () => {
+  it.each(["system.ports reports a problem", "system.ports: missing 443"])(
+    "shows the missing port once when the collector reason is %s",
+    (reason) => {
+      const state: StateResponse = {
+        now: NOW,
+        nodes: [
+          {
+            name: "oslo",
+            status: "warn",
+            reachability: null,
+            probes: ["system"],
+            metrics: [
+              {
+                metric: "system.ports",
+                probe: "system",
+                status: "warn",
+                severity: "warn",
+                ok: false,
+                meta: { missing: ["443"] },
+                expectedEverySeconds: 30,
+              },
+            ],
+            reasons: [reason],
+          },
+        ],
+      };
+      const compact = frame(state, false, "compact");
+      expect(compact.match(/missing 443/g)).toHaveLength(1);
+      expect(compact).not.toContain("reports a problem");
+    },
+  );
+
+  it("omits the port column while keeping port problems, including stale ones", () => {
+    const state = stateOf(
+      FLEET,
+      FLEET_POINTS.map((point) =>
+        point.node === "hector" && point.metric === "system.ports"
+          ? { ...point, ok: false, meta: { missing: ["443"] } }
+          : point,
+      ),
+    );
+    const compact = frame(state, false, "compact");
+    const full = frame(state, false);
+    expect(compact.split("\n")[0]).not.toContain("PORTS");
+    expect(full.split("\n")[0]).toContain("PORTS");
+    expect(compact).toContain("ports · missing 443 (stale 5m)");
+    expect(compact).not.toContain("system.ports reports a problem");
+  });
+
   const observation = {
     name: "vpn",
     transport: "tcp",

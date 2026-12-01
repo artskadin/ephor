@@ -11,3 +11,8 @@ const CLOCK = new Intl.DateTimeFormat("en-GB", {
 export function clock(ms: number): string {
   return CLOCK.format(new Date(ms));
 }
+
+/** `19:05:03Z` for epoch milliseconds. */
+export function utcClock(ms: number): string {
+  return `${new Date(ms).toISOString().slice(11, 19)}Z`;
+}

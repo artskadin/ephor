@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import chalk, { supportsColor } from "chalk";
 import { render } from "ink";
+import stringWidth from "string-width";
 import { UsageError } from "../exit-code";
 import type { Notify } from "../notify/desktop-notifier";
 import type { NotifyLevel } from "../notify/transitions";
@@ -32,6 +33,8 @@ const ENTER_ALTERNATE_SCREEN = "\u001b[?1049h\u001b[H\u001b[?25l";
 const LEAVE_ALTERNATE_SCREEN = "\u001b[?25h\u001b[?1049l";
 const CLEAR_SCREEN = "\u001b[2J\u001b[H";
 const CLEAR_SCROLLBACK = "\u001b[3J";
+const ERASE_TO_END_OF_LINE = "\u001b[K";
+const END_SYNCHRONIZED_UPDATE = "\u001b[?2026l";
 
 /** A drag sends a burst of resizes; one redraw after the last is enough. */
 const RESIZE_SETTLE_MS = 100;
@@ -73,32 +76,15 @@ export async function runWatch(options: WatchOptions): Promise<void> {
   const scroll = new Scroll();
   const { promise: quitted, resolve: quit } = Promise.withResolvers<void>();
   let instance: ReturnType<typeof render> | undefined;
+  let viewportGeneration = 0;
 
   const mount = () => {
     const { rows, columns } = stdout;
-    const hasCurrentSize = () =>
-      stdout.rows === rows && stdout.columns === columns;
-    const guardRow =
-      palette !== undefined && rows > 1 && columns > 0
-        ? `\u001b7\u001b[${rows};1H${chalk.bgHex(palette.background)(" ".repeat(columns))}\u001b8`
-        : undefined;
-    let paintingGuardRow = false;
-    const paintGuardRow = () => {
-      if (guardRow === undefined || paintingGuardRow) return;
-      paintingGuardRow = true;
-      // Paint spaces instead of relying on the terminal's erase colour.
-      // No newline or printable character follows the last cell.
-      void Promise.resolve()
-        .then(async () => {
-          if (instance !== mounted) return;
-          await mounted.waitUntilRenderFlush();
-          if (instance === mounted && hasCurrentSize()) stdout.write(guardRow);
-        })
-        .catch(() => {})
-        .finally(() => {
-          paintingGuardRow = false;
-        });
-    };
+    const generation = viewportGeneration;
+    const isCurrentViewport = () =>
+      viewportGeneration === generation &&
+      stdout.rows === rows &&
+      stdout.columns === columns;
     const mounted = render(
       <Watch
         store={store}
@@ -113,7 +99,7 @@ export async function runWatch(options: WatchOptions): Promise<void> {
         rows={rows}
         afterFrame={async () => {
           await mounted.waitUntilRenderFlush();
-          if (instance !== mounted || !hasCurrentSize())
+          if (instance !== mounted || !isCurrentViewport())
             throw new Error(
               "The incident frame was replaced during resize or exit",
             );
@@ -121,13 +107,19 @@ export async function runWatch(options: WatchOptions): Promise<void> {
         onQuit={quit}
       />,
       {
-        stdout: viewportOutput(stdout, columns, rows),
+        stdout: viewportOutput(
+          stdout,
+          columns,
+          rows,
+          palette?.background,
+          isCurrentViewport,
+        ),
         stdin,
         patchConsole: false,
         exitOnCtrlC: false,
         // Ink goes silent under `CI=true`; the terminal check above is ours.
         interactive: true,
-        ...(guardRow === undefined ? {} : { onRender: paintGuardRow }),
+        incrementalRendering: true,
       },
     );
 
@@ -149,6 +141,7 @@ export async function runWatch(options: WatchOptions): Promise<void> {
   // once the burst settles: unmount, wipe the screen, mount again.
   let settling: NodeJS.Timeout | undefined;
   const redraw = (): void => {
+    viewportGeneration++;
     clearTimeout(settling);
     settling = setTimeout(() => {
       instance?.unmount();
@@ -189,7 +182,13 @@ function viewportOutput(
   stdout: NodeJS.WriteStream,
   columns: number,
   rows: number,
+  background: string | undefined,
+  isCurrentViewport: () => boolean,
 ): NodeJS.WriteStream {
+  const guardRow =
+    background !== undefined && rows > 1 && columns > 0
+      ? `\u001b7\u001b[${rows};1H${chalk.bgHex(background)(" ".repeat(columns))}\u001b8`
+      : "";
   // Ink sees stable dimensions and never receives the real resize event.
   // Writes from the old mount are discarded while the window settles.
   return Object.assign(new EventEmitter(), {
@@ -198,12 +197,32 @@ function viewportOutput(
     rows,
     writableLength: 0,
     write(text: string, callback?: (error?: Error | null) => void): boolean {
-      if (stdout.columns !== columns || stdout.rows !== rows) {
+      if (!isCurrentViewport()) {
         callback?.();
         return true;
       }
+      // Ink's final newline reserves this row. Paint it before the
+      // terminal presents the frame; no newline follows the last cell.
+      if (text === END_SYNCHRONIZED_UPDATE)
+        return stdout.write(guardRow + text, callback);
       // Ink's full-frame clear may include scrollback on very small screens.
-      return stdout.write(text.replaceAll(CLEAR_SCROLLBACK, ""), callback);
+      const frame = text.replaceAll(CLEAR_SCROLLBACK, "");
+      // When a line fills the viewport, the cursor sits on its last cell.
+      // Keep that cell and still erase the tail of shorter lines.
+      return stdout.write(
+        frame.includes(ERASE_TO_END_OF_LINE)
+          ? frame
+              .split("\n")
+              .map((line) =>
+                line.endsWith(ERASE_TO_END_OF_LINE) &&
+                stringWidth(line) >= columns
+                  ? line.slice(0, -ERASE_TO_END_OF_LINE.length)
+                  : line,
+              )
+              .join("\n")
+          : frame,
+        callback,
+      );
     },
   }) as unknown as NodeJS.WriteStream;
 }
