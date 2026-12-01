@@ -60,8 +60,8 @@ function TabbedWatch(
   const { updatedMs } = useSyncExternalStore(store.subscribe, store.read);
   useEffect(() => journal.onPoll(updatedMs), [journal, updatedMs]);
   useInput((input, key) => {
-    const { detail, active } = journal.read();
-    if (detail) return;
+    const { detail, active, draft } = journal.read();
+    if (detail || draft !== undefined) return;
     if (key.tab) journal.toggle();
     else if (input === "i") journal.openUnread();
     else if (!active && input === "r") journal.retryReads();

@@ -11,7 +11,7 @@ were recorded in the selected period, not that all services worked.
 | `PgUp` / `PgDn` | Move by a screen of cards. |
 | `Enter` | Open the selected card over the table. |
 | `g` | Browse collector-wide observation gaps. |
-| `n` | Enter an exact node name, including an old name from the journal. An empty field selects all nodes. `Enter` applies, `Esc` cancels, `Ctrl-U` clears the field. |
+| `n` | Enter an exact node name, including an old name from the journal. An empty field selects all nodes. `Enter` applies, `Esc` cancels, `Ctrl-U` clears the field. `Tab` does not switch tabs while editing. |
 | `p` | Cycle the rolling `24h`, `7d`, and `30d` windows. |
 | `r` | Reload the newest page with the same filters. |
 | `Tab` | Go back to Nodes. |

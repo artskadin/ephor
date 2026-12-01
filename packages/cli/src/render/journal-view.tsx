@@ -207,13 +207,12 @@ export function JournalView({
         else if (key.backspace || key.delete)
           journal.editFilter(currentDraft.slice(0, -1));
         else if (key.ctrl && input === "u") journal.editFilter("");
-        else if (
-          !key.ctrl &&
-          !key.meta &&
-          input &&
-          !/[\p{Cc}\p{Cf}]/u.test(input)
-        ) {
-          journal.editFilter(currentDraft + input);
+        else if (!key.ctrl && !key.meta) {
+          // Ink can deliver a tab and following text in one input chunk.
+          const text = input.replaceAll("\t", "");
+          if (text && !/[\p{Cc}\p{Cf}]/u.test(text)) {
+            journal.editFilter(currentDraft + text);
+          }
         }
         return;
       }

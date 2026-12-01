@@ -436,6 +436,42 @@ describe("watch Journal tab", () => {
     await until(() => terminal.lastFrame()?.includes("[Nodes]") ?? false);
   });
 
+  it("keeps typed shortcuts and Tab in the node filter until it is applied or cancelled", async () => {
+    const terminal = watching({ ids: [42, 40] });
+    const shows = (text: string) =>
+      terminal.lastFrame()?.includes(text) ?? false;
+    await until(() => shows("2 unread"));
+    terminal.stdin.write("\t");
+    await until(() => shows("[Journal]") && shows("> * #42"));
+    terminal.stdin.write("n");
+    await until(() => shows("Node filter:"));
+    for (const letter of "helsinki") terminal.stdin.write(letter);
+    await until(() => shows("Node filter: helsinki_"));
+    terminal.stdin.write("\t");
+    terminal.stdin.write("\tq");
+    await until(() => shows("Node filter: helsinkiq_") || shows("[Nodes]"));
+
+    expect(terminal.lastFrame()).toContain("Node filter: helsinkiq_");
+    expect(terminal.lastFrame()).toContain("[Journal]");
+    expect(terminal.quit).not.toHaveBeenCalled();
+    expect(terminal.incident).not.toHaveBeenCalled();
+    expect(terminal.mark).not.toHaveBeenCalled();
+    expect(terminal.incidents).toHaveBeenCalledTimes(1);
+
+    terminal.stdin.write("\u007f");
+    terminal.stdin.write("\r");
+    await until(() => shows("Node: helsinki"));
+    expect(terminal.incidents.mock.lastCall?.[0].node).toBe("helsinki");
+    terminal.stdin.write("n");
+    await until(() => shows("Node filter: helsinki_"));
+    terminal.stdin.write("\u001b");
+    await until(() => !shows("Node filter:"));
+    terminal.stdin.write("\t");
+    await until(() => shows("[Nodes]"));
+    expect(terminal.lastFrame()).toContain("2 unread");
+    expect(terminal.lastFrame()).toContain("[i] open unread");
+  });
+
   it("marks only the complete events on screen, after the frame is flushed", async () => {
     const flushed = Promise.withResolvers<void>();
     const terminal = watching({ rows: 7, afterFrame: () => flushed.promise });
