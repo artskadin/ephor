@@ -11,6 +11,8 @@ import type {
   IncidentListResponse,
   IncidentReadState,
   IncidentUnreadResponse,
+  JournalPage,
+  JournalQuery,
   RemovedAcknowledgementResponse,
   StateResponse,
 } from "@ephorate/core";
@@ -49,6 +51,10 @@ export class RemoteCollector {
 
   incidents(query: IncidentListQuery): Promise<IncidentListResponse> {
     return this.call((client) => client.incidents(query));
+  }
+
+  journal(query: JournalQuery): Promise<JournalPage> {
+    return this.call((client) => client.journal(query));
   }
 
   coverageGaps(query: CoverageGapListQuery): Promise<CoverageGapListResponse> {

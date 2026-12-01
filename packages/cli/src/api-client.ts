@@ -14,6 +14,8 @@ import {
   type IncidentReadState,
   type IncidentUnreadResponse,
   isMetricStatus,
+  type JournalPage,
+  type JournalQuery,
   type RemovedAcknowledgementResponse,
   type StateResponse,
 } from "@ephorate/core";
@@ -91,6 +93,26 @@ export class ApiClient {
       throw this.badAnswer(route, "is not an incident list");
     }
     return answer as IncidentListResponse;
+  }
+
+  async journal(query: JournalQuery): Promise<JournalPage> {
+    const { JournalPageSchema } = await import("./journal-response");
+    const route = "/api/journal";
+    const answer = await this.request("GET", withQuery(route, query));
+    const parsed = JournalPageSchema.safeParse(answer);
+    if (
+      !parsed.success ||
+      ("cursor" in query
+        ? query.cursor === parsed.data.nextCursor
+        : (query.from !== undefined && query.from !== parsed.data.from) ||
+          (query.to !== undefined && query.to !== parsed.data.to) ||
+          parsed.data.entries.some(
+            ({ kind }) => query.kind !== undefined && kind !== query.kind,
+          ))
+    ) {
+      throw this.badAnswer(route, "is not a journal page");
+    }
+    return parsed.data as JournalPage;
   }
 
   async coverageGaps(

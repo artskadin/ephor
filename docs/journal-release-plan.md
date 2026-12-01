@@ -10,9 +10,9 @@ does not validate a VPN handshake or tunnel.
 The collector already writes episodes, event evidence and collector-wide
 gaps to SQLite. `watch` already has persistent selection across resize,
 incident cards, an unread queue, period and historical node-name filters,
-the separate `g` view, UTC display, and Graphite, Limestone, terminal and
-plain modes. Reuse these. The existing incident list orders by opening ID
-and shows current card state, including in an older time window.
+the `g` filter for gaps, UTC display, and Graphite, Limestone, terminal
+and plain modes. The legacy incident API orders by opening ID and shows
+the current card state, including in an older time window.
 
 ## Delivery stages
 
@@ -24,7 +24,7 @@ and shows current card state, including in an older time window.
    tie-breaker. The cursor preserves the event cutoff and filters across
    older pages, even if new events arrive within the window. Existing
    API callers keep their previous behavior.
-2. **Next: unified table and UTC in `watch`.** Use `/api/journal` to render
+2. **Implemented: unified table and UTC in `watch`.** `/api/journal` supplies
    `UPDATED | SCOPE | CHECK | STATE |
    LAST OBSERVATION` in real `watch`. Use one row per episode, so a failed
    disk threshold and a VPN outage on the same node are independent.
@@ -38,7 +38,7 @@ and shows current card state, including in an older time window.
    and avoid repeating state or the old gap banner. `UPDATED` is neither
    start time nor last successful poll. Label the computer clock UTC;
    preserve dates across midnight and full UTC timestamps in details.
-3. **Data for the timeline.** Confirm the evidence contract below before
+3. **Next: data for the timeline.** Confirm the evidence contract below before
    implementing aggregation. Determine how to record expected checks,
    schedules, scope and observations for new history. Compute both tracks
    on the server for the whole window and historical node-name matches;

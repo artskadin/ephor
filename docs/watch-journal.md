@@ -1,9 +1,10 @@
 # The Journal tab in `ephor watch`
 
 `watch` starts on **Nodes**. Press **Tab** to switch to **Journal**.
-The journal shows one row per episode. `*` means the incident has unread
-events; `>` is the current selection. An empty list says no incidents
-were recorded in the selected period, not that all services worked.
+The journal shows one row per episode or ended collector gap, newest
+update first. `*` means an incident has unread events; `>` is the
+selection. An empty list says no incidents or gaps were recorded in
+the selected period, not that all services worked.
 
 Nodes labels the last snapshot above the table if the collector stops
 answering or returns an unusable answer. The current node state is then
@@ -28,7 +29,8 @@ The branded background only applies inside the alternate screen that
 The clock after the Journal tab and its unread badge shows the current
 UTC time from the computer.
 `updated` below Nodes is the time of the last successful poll.
-The clock, poll times, and Journal timestamps all use `Z` for UTC.
+The clock is labeled `UTC`. Poll times and full timestamps in details
+use `Z` for the same zone.
 
 The line below each node's values shows how old the measurements are.
 An age such as `stale 5m` marks a measurement that is too old to be
@@ -44,45 +46,46 @@ listening ports.
 
 | Key | Journal list |
 | --- | --- |
-| `↑` / `↓` or `k` / `j` | Select a card. Moving past the loaded cards fetches an older page. |
-| `PgUp` / `PgDn` | Move by a screen of cards. |
-| `Enter` | Open the selected card over the table. |
-| `g` | Browse collector-wide observation gaps. |
+| `↑` / `↓` or `k` / `j` | Select a row. Moving past the loaded rows fetches an older page. |
+| `PgUp` / `PgDn` | Move by a screen of rows. |
+| `Enter` | Open the selected incident or gap over the table. |
+| `g` | Filter to collector-wide observation gaps. `Esc` returns to the mixed table. |
 | `n` | Search recorded node names by any part, ignoring case. This also finds old node names. An empty field selects all nodes. `Enter` applies, `Esc` cancels, `Ctrl-U` clears the field. `Tab` does not switch tabs while editing. |
 | `p` | Cycle the rolling `24h`, `7d`, and `30d` windows. |
-| `r` | Reload the newest incident page with the same filters. Inside a card, check for new events. In the gap list, reload the newest gap page. |
+| `r` | Reload the newest journal page with the same filters. Inside an incident card, check for new events. |
 | `Tab` | Go back to Nodes. |
 | `q` / `Ctrl-C` | Quit. In the node-name field, `q` is text. |
 
 The first page refreshes on the watch poll and stays visible while
 waiting for its replacement. Once older pages are loaded they keep
 their window and position; `r` returns to the newest page.
-Searching by node name requires a collector that supports `nodeContains`.
+This table requires a collector with [`GET /api/journal`](incident-journal-api.md#get-apijournal-mixed-chronology).
+`UPDATED` is the latest incident transition before the list's upper time
+bound, or the end of a gap. It is not the start of the problem or the
+last successful poll. The card opens live incident details, which may
+include changes after the current list window.
+In compact rows `R:` identifies a resumed measurement still reporting
+the displayed result. `Data back` closes a measurement incident;
+`Entry ok` or `Target ok` reflects observed reachability, not VPN
+tunnel health. The card shows the original destination and event text.
 
 ## Collector-wide observation gaps
 
-`Last observation gap` gives the duration and end time of the latest
-interval without recorded collector activity in the selected period.
-Press **`g`** for a separate list with the recorded start and end
-times (UTC) and how each gap was detected.
-**`↑` / `↓`** or **`PgUp` / `PgDn`** browse
-it and load older pages; **`r`** reloads the newest gap page. **`Esc`**
-returns to the incident list at the same selection. Leaving the gap
-list discards its older pages; the preview follows the incident table's
-window rather than the one used to browse those pages. Automatic refresh
-updates the incident list and its gap preview together. **`p`** changes
-the period for both lists immediately. The node filter only affects
-incidents.
+`Collector / observations` identifies a gap row even with a node filter.
+The row gives the duration and the time it ended; **Enter** shows its
+original bounds and how it was detected. **`g`** can isolate gap rows
+without changing the current window. If older pages have pinned it,
+automatic polls leave the gap view pinned too; **`r`** loads the newest
+window. **`Esc`** restores the mixed
+selection if the period and node filter have not changed. The node filter
+only affects incidents.
 
 A gap detected at startup spans the last saved collector activity and
 startup; the saved time is not the exact time the collector stopped.
 A gap between collector ticks means a timer callback arrived late
 while the process was running. A gap has no unread marker and says
 nothing about whether a monitored node was reachable during that time.
-An empty list says no gaps were recorded in that period. If the
-[gap API](incident-journal-api.md#get-apicoverage-gaps-collector-wide-observation-gaps)
-is unavailable (for example, on an older collector), Journal says so
-without hiding incidents.
+An empty gap filter means no gaps were recorded in the selected period.
 
 ## Open a card without leaving Nodes
 
@@ -92,7 +95,7 @@ It is hidden at zero; `unread unknown` means the count is not available.
 In Nodes, the keys below the table explain what you can do:
 
 ```text
-[Nodes]  Journal (3 unread)  • 19:05:03Z
+[Nodes]  Journal (3 unread)  • 19:05:03 UTC
 ...
 [Tab] journal · [i] open unread · [q] quit
 ```
@@ -106,14 +109,16 @@ notification. If the collector does not support it, Nodes still works.
 ## Browse open cards
 
 If opened with **Enter** in Journal, **`←` / `→`** follow the filtered
-table order, including cards already read. At the end of a loaded
-page, **`→`** loads the next page using the same filters and window.
+table order, including cards already read, and skip gap rows. At the
+end of a loaded page, **`→`** loads older pages using the same cursor.
 **`Esc`** closes the overlay and, in Journal, selects the last open card.
 
-**`↑` / `↓`** or **`k` / `j`** scroll events, and **`PgUp` / `PgDn`**
-move by a page. At the end of a loaded page, moving forward loads the
-next. **`r`** checks for newer events; the open card does not automatically
-load them. Event times are shown in UTC.
+**`↑` / `↓`** or **`k` / `j`** scroll the card, and **`PgUp` / `PgDn`**
+move by a page. If a long destination does not fit above the events,
+scroll down through the address and then into the events. At the end
+of a loaded event page, moving forward loads the next. **`r`** checks
+for newer events; the open card does not automatically load them.
+Event times are shown in UTC.
 
 ## What gets marked read
 

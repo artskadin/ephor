@@ -4,6 +4,8 @@ import type {
   IncidentDetailResponse,
   IncidentEvent,
   IncidentSummary,
+  JournalEntry,
+  JournalPage,
   RecordedCoverageGap,
 } from "@ephorate/core";
 
@@ -75,4 +77,27 @@ export function journalDetail(
 ): IncidentDetailResponse {
   const { lastEvent: _lastEvent, ...incident } = journalCard(id, events.at(-1));
   return { incident, events, nextAfterEventId: null };
+}
+
+export function incidentEntry(incident: IncidentSummary): JournalEntry {
+  return {
+    kind: "incident",
+    updatedAtMs: incident.lastEventAt * 1000,
+    incident,
+  };
+}
+
+export function gapEntry(gap: RecordedCoverageGap): JournalEntry {
+  return { kind: "gap", updatedAtMs: gap.toMs, gap };
+}
+
+export function journalPage(
+  {
+    from = JOURNAL_NOW + 1 - 86_400,
+    to = JOURNAL_NOW + 1,
+  }: Partial<Pick<JournalPage, "from" | "to">> = {},
+  entries: JournalEntry[] = [],
+  nextCursor: string | null = null,
+): JournalPage {
+  return { from, to, entries, nextCursor };
 }

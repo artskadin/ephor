@@ -303,4 +303,5 @@ decimal numbers; no empty strings, exponent notation or repeated scalar
 parameters. IDs in the JSON body are numbers rather than strings. Unsafe
 integers beyond JavaScript's exact range are rejected. The GET responses
 use `Cache-Control: no-store` because the journal can change. The
-[`watch` Journal tab](watch-journal.md) uses the incident and gap routes.
+[`watch` Journal tab](watch-journal.md) uses the mixed route for the
+table and the incident routes for unread and detail operations.

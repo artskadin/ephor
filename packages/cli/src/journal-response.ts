@@ -1,4 +1,6 @@
+import type { JournalEntry } from "@ephorate/core";
 import { z } from "zod";
+import { journalEntryKey, journalPrecedes } from "./render/journal-text";
 
 const Id = z.int().positive();
 const Timestamp = z.int().nonnegative().max(8_640_000_000_000);
@@ -6,21 +8,20 @@ const Milliseconds = z.int().nonnegative().max(8_640_000_000_000_000);
 const Count = z.int().nonnegative();
 const Verdict = z.enum(["ok", "partial", "blocked", "down", "unknown"]);
 const StopReason = z.enum(["not_monitored", "rule_changed"]);
+const Gap = z
+  .object({
+    id: Id,
+    fromMs: Milliseconds,
+    toMs: Milliseconds,
+    reason: z.enum(["tick_gap", "restart"]),
+  })
+  .strict();
 
 export const CoverageGapPageSchema = z
   .object({
     from: Timestamp,
     to: Timestamp,
-    gaps: z.array(
-      z
-        .object({
-          id: Id,
-          fromMs: Milliseconds,
-          toMs: Milliseconds,
-          reason: z.enum(["tick_gap", "restart"]),
-        })
-        .strict(),
-    ),
+    gaps: z.array(Gap),
     nextBeforeId: Id.nullable(),
   })
   .strict()
@@ -201,14 +202,74 @@ const Card = JournalReadStateSchema.extend({
   endReason: z.union([z.literal("recovery_observed"), StopReason]).nullable(),
 }).strict();
 
+const Summary = Card.extend({ lastEvent: Event }).strict();
 export const JournalListSchema = z
   .object({
-    incidents: z.array(Card.extend({ lastEvent: Event }).strict()),
+    incidents: z.array(Summary),
     from: Timestamp,
     to: Timestamp,
     nextBeforeId: Id.nullable(),
   })
   .strict();
+
+export const JournalPageSchema = z
+  .object({
+    from: Timestamp,
+    to: Timestamp,
+    entries: z.array(
+      z.discriminatedUnion("kind", [
+        z
+          .object({
+            kind: z.literal("incident"),
+            updatedAtMs: Milliseconds,
+            incident: Summary,
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal("gap"),
+            updatedAtMs: Milliseconds,
+            gap: Gap,
+          })
+          .strict(),
+      ]),
+    ),
+    nextCursor: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]+$/)
+      .nullable(),
+  })
+  .strict()
+  .refine(({ from, to, entries, nextCursor }) => {
+    if (from >= to || (nextCursor !== null && entries.length === 0))
+      return false;
+    const keys = new Set<string>();
+    let previous: JournalEntry | undefined;
+    for (const entry of entries as JournalEntry[]) {
+      const key = journalEntryKey(entry);
+      if (keys.has(key) || (previous && !journalPrecedes(previous, entry)))
+        return false;
+      if (entry.updatedAtMs >= to * 1000) return false;
+      if (entry.kind === "gap") {
+        const { fromMs, toMs } = entry.gap;
+        if (fromMs >= toMs || toMs !== entry.updatedAtMs || toMs < from * 1000)
+          return false;
+      } else {
+        const { firstObservedAt, lastEvent, lastEventAt, lastEventId } =
+          entry.incident;
+        if (
+          lastEvent.id !== lastEventId ||
+          firstObservedAt > lastEventAt ||
+          lastEvent.observedAt !== lastEventAt ||
+          lastEventAt * 1000 !== entry.updatedAtMs
+        )
+          return false;
+      }
+      keys.add(key);
+      previous = entry;
+    }
+    return true;
+  });
 
 export const JournalDetailSchema = z
   .object({

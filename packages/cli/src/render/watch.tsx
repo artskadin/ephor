@@ -83,14 +83,15 @@ function TabbedWatch(
   const { updatedMs } = useSyncExternalStore(store.subscribe, store.read);
   useEffect(() => journal.onPoll(updatedMs), [journal, updatedMs]);
   useInput((input, key) => {
-    const { detail, active, draft } = journal.read();
-    if (detail || draft !== undefined) return;
+    const { detail, gapDetail, active, draft } = journal.read();
+    if (detail || gapDetail || draft !== undefined) return;
     if (key.tab) journal.toggle();
     else if (input === "i") journal.openUnread();
     else if (!active && input === "r") journal.retryReads();
   });
 
-  const modal = snapshot.detail !== undefined;
+  const modal =
+    snapshot.detail !== undefined || snapshot.gapDetail !== undefined;
   const readError = modal ? undefined : snapshot.readError;
   const unread = snapshot.unreadCount;
   const canOpenUnread = unread !== undefined && unread > 0;
@@ -157,7 +158,7 @@ function TabbedWatch(
           </>
         )}
       </Box>
-      {modal && <IncidentOverlay {...props} snapshot={snapshot} />}
+      {modal && <JournalOverlay {...props} snapshot={snapshot} />}
     </Box>
   );
 }
@@ -192,7 +193,7 @@ function WatchTabs({
     const timer = setInterval(() => setTime(utcClock(Date.now())), 1000);
     return () => clearInterval(timer);
   }, []);
-  const clockLabel = `• ${time}`;
+  const clockLabel = `• ${time.slice(0, -1)} UTC`;
   const tabsWidth = [
     nodesTab,
     badge ? `${journalTab} ${badge}` : journalTab,
@@ -227,7 +228,7 @@ function WatchTabs({
   );
 }
 
-function IncidentOverlay(
+function JournalOverlay(
   props: WatchProps & {
     journal: JournalStore;
     snapshot: ReturnType<JournalStore["read"]>;

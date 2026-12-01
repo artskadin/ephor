@@ -3,13 +3,14 @@ import type {
   IncidentDetailResponse,
   IncidentEvent,
   IncidentSubject,
+  JournalEntry,
   RecordedCoverageGap,
 } from "@ephorate/core";
 
 const STATES = {
   open: "Open",
   recovered: "Recovered",
-  observation_stopped: "Stopped",
+  observation_stopped: "Monitoring stopped",
 } as const;
 const EVENTS = {
   opened: "Opened",
@@ -27,6 +28,10 @@ export function journalState(
 }
 
 export function journalSubject(subject: IncidentSubject): string {
+  return `${terminalText(subject.nodeName)} / ${journalCheck(subject)}`;
+}
+
+export function journalCheck(subject: IncidentSubject): string {
   let check: string;
   if (subject.kind === "network") {
     check = subject.endpoint.name;
@@ -51,7 +56,26 @@ export function journalSubject(subject: IncidentSubject): string {
         break;
     }
   }
-  return terminalText(`${subject.nodeName} / ${check}`);
+  return terminalText(check);
+}
+
+export function journalEntryKey(entry: JournalEntry): string {
+  const id = entry.kind === "incident" ? entry.incident.id : entry.gap.id;
+  return `${entry.kind}:${id}`;
+}
+
+export function journalPrecedes(
+  newer: JournalEntry,
+  older: JournalEntry,
+): boolean {
+  const newerId =
+    newer.kind === "incident" ? newer.incident.lastEventId : newer.gap.id;
+  const olderId =
+    older.kind === "incident" ? older.incident.lastEventId : older.gap.id;
+  return (
+    newer.updatedAtMs > older.updatedAtMs ||
+    (newer.updatedAtMs === older.updatedAtMs && newerId > olderId)
+  );
 }
 
 export function journalDestination(
@@ -128,7 +152,10 @@ export function journalEventText(
 }
 
 export function journalTime(seconds: number): string {
-  return `${new Date(seconds * 1000).toISOString().slice(0, 16).replace("T", " ")}Z`;
+  return new Date(seconds * 1000)
+    .toISOString()
+    .replace("T", " ")
+    .replace(".000Z", "Z");
 }
 
 export function coverageGapWindow({

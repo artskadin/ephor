@@ -1,19 +1,19 @@
 import {
-  type CoverageGapListQuery,
-  type CoverageGapListResponse,
   type IncidentDetailResponse,
   type IncidentEventsQuery,
-  type IncidentListQuery,
-  type IncidentListResponse,
   type IncidentReadState,
   type IncidentUnreadResponse,
+  type JournalEntry,
+  type JournalPage,
+  type JournalQuery,
   NODE_NAME_FRAGMENT_FORM,
+  type RecordedCoverageGap,
 } from "@ephorate/core";
+import { journalEntryKey, journalPrecedes } from "./journal-text";
 import type { ScrollMove } from "./scroll";
 
 export interface JournalSource {
-  incidents(query: IncidentListQuery): Promise<IncidentListResponse>;
-  coverageGaps(query: CoverageGapListQuery): Promise<CoverageGapListResponse>;
+  journal(query: JournalQuery): Promise<JournalPage>;
   unreadIncidents(withQueue: boolean): Promise<IncidentUnreadResponse>;
   incident(
     id: number,
@@ -34,6 +34,7 @@ const PERIODS = [
 interface Detail {
   id: number;
   offset: number;
+  addressOffset?: number | null | undefined;
   data?: IncidentDetailResponse | undefined;
   queue?: UnreadQueue | undefined;
 }
@@ -51,18 +52,14 @@ interface ReadProgress {
   failure?: string | undefined;
 }
 
-interface CoverageView {
-  open: boolean;
-  list?: CoverageGapListResponse | undefined;
-  selectedId?: number | undefined;
-  loading: boolean;
-  error?: string | undefined;
-  window?: JournalWindow | undefined;
-}
-
 interface JournalWindow {
   from: number;
   to: number;
+}
+
+interface AddressPage {
+  lineStarts: readonly number[];
+  pageSize: number;
 }
 
 interface JournalSnapshot {
@@ -70,11 +67,12 @@ interface JournalSnapshot {
   nodeContains?: string | undefined;
   draft?: string | undefined;
   period: (typeof PERIODS)[number];
-  coverage: CoverageView;
-  list?: IncidentListResponse | undefined;
-  selectedId?: number | undefined;
+  gapsOnly: boolean;
+  list?: JournalPage | undefined;
+  selectedKey?: string | undefined;
   unreadCount?: number | undefined;
   detail?: Detail | undefined;
+  gapDetail?: RecordedCoverageGap | undefined;
   loading: boolean;
   error?: string | undefined;
   readError?: string | undefined;
@@ -85,7 +83,7 @@ export class JournalStore {
   private snapshot: JournalSnapshot = {
     active: false,
     period: PERIODS[0],
-    coverage: { open: false, loading: false },
+    gapsOnly: false,
     loading: false,
   };
   private readonly listeners = new Set<() => void>();
@@ -94,10 +92,14 @@ export class JournalStore {
   private generation = 0;
   private pollingGeneration: number | undefined;
   private lastPollMs: number | undefined;
-  private loadedOlder = false;
-  private coverageGeneration = 0;
-  private backgroundCoverageGeneration: number | undefined;
-  private loadedOlderGaps = false;
+  private windowPinned = false;
+  private mixedView:
+    | {
+        list: JournalPage | undefined;
+        selectedKey: string | undefined;
+        windowPinned: boolean;
+      }
+    | undefined;
   private countLoading = false;
   private countGeneration = 0;
   private stopped = false;
@@ -114,27 +116,24 @@ export class JournalStore {
   };
 
   toggle(): void {
-    if (this.snapshot.detail) return;
+    if (this.snapshot.detail || this.snapshot.gapDetail) return;
     const active = !this.snapshot.active;
     this.generation++;
     this.update({
       active,
       loading: false,
       error: undefined,
-      coverage: this.closeCoverage(),
     });
     if (!active) {
       void this.fetchUnreadCount();
-    } else {
-      if (this.loadedOlder) this.refreshCoveragePreview(true);
-      else void this.fetchFirst(true);
-    }
+    } else if (!this.windowPinned) void this.fetchFirst();
+    else if (!this.snapshot.list)
+      void this.fetchFirst(this.mixedView?.list, true);
   }
 
   async stop(): Promise<string | undefined> {
     this.stopped = true;
     this.generation++;
-    this.coverageGeneration++;
     await Promise.all(
       Array.from(this.reads, async ([id, progress]) => {
         // Let the in-flight write finish, then retry a remaining prefix once.
@@ -156,39 +155,35 @@ export class JournalStore {
     if (this.stopped || this.lastPollMs === updatedMs) return;
     this.lastPollMs = updatedMs;
     this.retryReads();
-    const { active, detail, draft, loading, coverage } = this.snapshot;
+    const { active, detail, gapDetail, draft, loading } = this.snapshot;
     void this.fetchUnreadCount();
-    if (!active || detail || draft !== undefined) return;
-    if (coverage.open) {
-      if (!coverage.loading && !this.loadedOlderGaps)
-        void this.fetchCoverage(undefined, this.window(), "poll");
-    } else if (
+    if (
+      active &&
+      !detail &&
+      !gapDetail &&
+      draft === undefined &&
       !loading &&
-      !coverage.loading &&
-      !this.loadedOlder &&
+      !this.windowPinned &&
       this.pollingGeneration !== this.generation
-    ) {
+    )
       void this.pollFirstPage();
-    }
   }
 
   nextPeriod(): void {
     const index = PERIODS.indexOf(this.snapshot.period);
     const period = PERIODS[(index + 1) % PERIODS.length] ?? PERIODS[0];
-    this.coverageGeneration++;
-    this.changeFilter({
-      period,
-      coverage: { open: this.snapshot.coverage.open, loading: false },
-    });
-    if (this.snapshot.coverage.open) void this.fetchCoverage();
+    this.changeFilter({ period });
   }
 
-  openCoverage(): void {
-    const { active, coverage, detail, draft } = this.snapshot;
-    if (!active || detail || draft !== undefined || coverage.open) return;
-    this.updateCoverage({ open: true });
-    if (!coverage.loading && !coverage.list && !coverage.error)
-      this.refreshCoveragePreview();
+  filterGaps(): void {
+    const { active, gapsOnly, detail, gapDetail, draft, list, selectedKey } =
+      this.snapshot;
+    if (!active || gapsOnly || detail || gapDetail || draft !== undefined)
+      return;
+    const { windowPinned } = this;
+    this.mixedView = { list, selectedKey, windowPinned };
+    this.update({ gapsOnly: true, list: undefined, selectedKey: undefined });
+    void this.fetchFirst(list, windowPinned);
   }
 
   beginFilter(): void {
@@ -216,45 +211,57 @@ export class JournalStore {
   back(): void {
     if (this.snapshot.draft !== undefined) {
       this.update({ draft: undefined, error: undefined });
-    } else if (this.snapshot.detail) {
+    } else if (this.snapshot.detail || this.snapshot.gapDetail) {
       this.generation++;
       this.update({
         detail: undefined,
+        gapDetail: undefined,
         loading: false,
         error: undefined,
       });
-    } else if (this.snapshot.coverage.open) {
-      const refresh = this.loadedOlderGaps || this.snapshot.coverage.loading;
-      this.update({ coverage: this.closeCoverage() });
-      this.refreshCoveragePreview(refresh);
-      if (!this.snapshot.list && !this.snapshot.loading) void this.fetchFirst();
+    } else if (this.snapshot.gapsOnly) {
+      const mixed = this.mixedView;
+      this.mixedView = undefined;
+      this.generation++;
+      this.windowPinned = mixed?.windowPinned ?? false;
+      this.update({
+        gapsOnly: false,
+        list: mixed?.list && {
+          ...mixed.list,
+          entries: mixed.list.entries.map((entry) =>
+            this.withLocalEntry(entry),
+          ),
+        },
+        selectedKey: mixed?.selectedKey,
+        loading: false,
+        error: undefined,
+      });
+      if (!mixed?.list) void this.fetchFirst();
     }
   }
 
   refresh(): void {
-    const { detail, coverage } = this.snapshot;
-    if (detail === undefined && coverage.open) {
-      if (
-        !coverage.loading ||
-        this.backgroundCoverageGeneration === this.coverageGeneration
-      )
-        void this.fetchCoverage();
-      return;
-    }
+    const { detail, gapDetail, gapsOnly, list, loading } = this.snapshot;
+    if (gapDetail) return;
     this.retryReads();
     if (detail === undefined) {
-      if (!this.snapshot.loading) void this.fetchFirst(true);
-    } else if (!this.snapshot.loading) {
+      if (!loading || (gapsOnly && this.windowPinned && !list))
+        void this.fetchFirst();
+    } else if (!loading) {
       void this.fetchDetail(detail.id, detail.data?.events.at(-1)?.id);
     }
   }
 
   openSelected(): void {
-    const { selectedId, list, coverage } = this.snapshot;
-    if (coverage.open) return;
-    const id = selectedId ?? list?.incidents[0]?.id;
-    if (id === undefined) return;
-    this.open(id);
+    const { selectedKey, list } = this.snapshot;
+    const entry =
+      list?.entries.find((row) => journalEntryKey(row) === selectedKey) ??
+      list?.entries[0];
+    if (entry?.kind === "incident") this.open(entry.incident.id);
+    else if (entry) {
+      this.generation++;
+      this.update({ gapDetail: entry.gap, loading: false, error: undefined });
+    }
   }
 
   openUnread(): void {
@@ -273,13 +280,20 @@ export class JournalStore {
       return;
     }
     if (list === undefined) return;
-    const current = list.incidents.findIndex(({ id }) => id === detail.id);
+    const current = list.entries.findIndex(
+      (row) => row.kind === "incident" && row.incident.id === detail.id,
+    );
     if (current === -1) return;
-    const target = list.incidents[current + direction];
-    if (target !== undefined) this.open(target.id);
+    const target =
+      direction === 1
+        ? list.entries.slice(current + 1).find((row) => row.kind === "incident")
+        : list.entries
+            .slice(0, current)
+            .findLast((row) => row.kind === "incident");
+    if (target !== undefined) this.open(target.incident.id);
     else if (
       direction === 1 &&
-      list.nextBeforeId !== null &&
+      list.nextCursor !== null &&
       !this.snapshot.loading
     ) {
       void this.fetchOlder(list, detail.id);
@@ -289,62 +303,87 @@ export class JournalStore {
   private open(id: number, queue?: UnreadQueue): void {
     this.update({
       detail: { id, offset: 0, queue },
-      ...(queue === undefined ? { selectedId: id } : {}),
+      ...(queue === undefined ? { selectedKey: `incident:${id}` } : {}),
     });
     void this.fetchDetail(id);
   }
 
-  move(move: ScrollMove, pageSize: number): void {
-    const { detail, list, selectedId, loading, coverage } = this.snapshot;
-    if (detail === undefined && coverage.open) {
-      const { list, selectedId, loading } = coverage;
-      if (!list?.gaps.length) return;
-      const current = Math.max(
-        0,
-        list.gaps.findIndex(({ id }) => id === selectedId),
-      );
-      const target = moved(move, current, list.gaps.length, pageSize);
-      if (
-        target >= list.gaps.length &&
-        list.nextBeforeId !== null &&
-        !loading
-      ) {
-        void this.fetchCoverage(list);
-      } else {
-        this.updateCoverage({
-          selectedId: list.gaps[Math.min(target, list.gaps.length - 1)]?.id,
-        });
-      }
-      return;
-    }
+  move(move: ScrollMove, pageSize: number, address?: AddressPage): void {
+    const { detail, gapDetail, list, selectedKey, loading } = this.snapshot;
+    if (gapDetail) return;
     if (detail) {
+      if (address !== undefined && this.moveAddress(detail, move, address))
+        return;
       const events = detail.data?.events ?? [];
-      if (events.length === 0) return;
+      if (events.length === 0) {
+        if (address !== undefined)
+          this.update({ detail: { ...detail, addressOffset: null } });
+        return;
+      }
       const target = moved(move, detail.offset, events.length, pageSize);
       const cursor = detail.data?.nextAfterEventId;
       if (target >= events.length && cursor != null && !loading) {
         void this.fetchDetail(detail.id, cursor, events.length);
       } else {
         this.update({
-          detail: { ...detail, offset: Math.min(target, events.length - 1) },
+          detail: {
+            ...detail,
+            offset: Math.min(target, events.length - 1),
+            addressOffset: null,
+          },
         });
       }
       return;
     }
-    if (!list?.incidents.length) return;
-    const cards = list.incidents;
+    if (!list?.entries.length) return;
+    const { entries } = list;
     const current = Math.max(
       0,
-      cards.findIndex(({ id }) => id === selectedId),
+      entries.findIndex((entry) => journalEntryKey(entry) === selectedKey),
     );
-    const target = moved(move, current, cards.length, pageSize);
-    if (target >= cards.length && list.nextBeforeId !== null && !loading) {
+    const target = moved(move, current, entries.length, pageSize);
+    if (target >= entries.length && list.nextCursor !== null && !loading) {
       void this.fetchOlder(list);
     } else {
-      this.update({
-        selectedId: cards[Math.min(target, cards.length - 1)]?.id,
-      });
+      const entry = entries[Math.min(target, entries.length - 1)];
+      if (entry) this.update({ selectedKey: journalEntryKey(entry) });
     }
+  }
+
+  private moveAddress(
+    detail: Detail,
+    move: ScrollMove,
+    page: AddressPage,
+  ): boolean {
+    if (move === "end") return false;
+    const last = Math.max(0, page.lineStarts.length - page.pageSize);
+    if (move === "top") {
+      this.update({ detail: { ...detail, offset: 0, addressOffset: 0 } });
+      return true;
+    }
+    if (detail.offset !== 0) return false;
+    if (detail.addressOffset === null) {
+      if (move !== "up" && move !== "pageUp") return false;
+      this.update({
+        detail: { ...detail, addressOffset: page.lineStarts[last] ?? 0 },
+      });
+      return true;
+    }
+    const current = Math.min(
+      addressLineIndex(page.lineStarts, detail.addressOffset),
+      last,
+    );
+    const next = moved(move, current, page.lineStarts.length, page.pageSize);
+    this.update({
+      detail: {
+        ...detail,
+        addressOffset:
+          next > last && current === last
+            ? null
+            : (page.lineStarts[Math.min(next, last)] ?? 0),
+      },
+    });
+    return true;
   }
 
   /** Called by the committed detail view, never by the fetch callback. */
@@ -390,7 +429,8 @@ export class JournalStore {
   }
 
   private changeFilter(fields: Partial<JournalSnapshot>): void {
-    this.update({ ...fields, selectedId: undefined, list: undefined });
+    this.mixedView = undefined;
+    this.update({ ...fields, selectedKey: undefined, list: undefined });
     void this.fetchFirst();
   }
 
@@ -399,47 +439,32 @@ export class JournalStore {
     return { from: Math.max(0, to - this.snapshot.period.seconds), to };
   }
 
-  private async fetchFirst(refreshPreview = false): Promise<void> {
-    const { nodeContains } = this.snapshot;
-    const window = this.window();
-    this.loadedOlder = false;
-    const generation = this.generation + 1;
+  private queryFor({ from, to } = this.window()): JournalQuery {
+    const { gapsOnly, nodeContains } = this.snapshot;
+    return { from, to, nodeContains, ...(gapsOnly ? { kind: "gap" } : {}) };
+  }
+
+  private async fetchFirst(
+    window = this.window(),
+    pinWindow = false,
+  ): Promise<void> {
+    const query = this.queryFor(window);
+    this.windowPinned = pinWindow;
     await this.load(
-      () => this.source.incidents({ nodeContains, ...window }),
+      () => this.source.journal(query),
       (list) => this.firstPage(list),
     );
-    if (generation === this.generation && !this.snapshot.coverage.open)
-      this.refreshCoveragePreview(refreshPreview, this.snapshot.list ?? window);
   }
 
   private async pollFirstPage(): Promise<void> {
     const generation = ++this.generation;
     this.pollingGeneration = generation;
-    const coverageGeneration = this.coverageGeneration;
     const canPublish = () =>
-      generation === this.generation &&
-      coverageGeneration === this.coverageGeneration &&
-      !this.snapshot.coverage.open &&
-      this.snapshot.draft === undefined;
+      generation === this.generation && this.snapshot.draft === undefined;
     try {
-      const list = await this.source.incidents({
-        nodeContains: this.snapshot.nodeContains,
-        ...this.window(),
-      });
-      if (!canPublish()) return;
-      const coverage = await this.readCoveragePreview(list);
-      if (!canPublish()) return;
-      const selectedGap = coverage.list?.gaps.find(
-        ({ id }) => id === this.snapshot.coverage.selectedId,
-      );
-      this.update({
-        ...this.firstPage(list),
-        coverage: {
-          ...coverage,
-          selectedId: (selectedGap ?? coverage.list?.gaps[0])?.id,
-        },
-        error: undefined,
-      });
+      const list = await this.source.journal(this.queryFor());
+      if (canPublish())
+        this.update({ ...this.firstPage(list), error: undefined });
     } catch (error) {
       if (canPublish()) this.update({ error: errorText(error) });
     } finally {
@@ -449,111 +474,18 @@ export class JournalStore {
   }
 
   private firstPage(
-    list: IncidentListResponse,
-  ): Pick<JournalSnapshot, "list" | "selectedId"> {
+    list: JournalPage,
+  ): Pick<JournalSnapshot, "list" | "selectedKey"> {
     const selected =
-      list.incidents.find(({ id }) => id === this.snapshot.selectedId) ??
-      list.incidents[0];
+      list.entries.find(
+        (entry) => journalEntryKey(entry) === this.snapshot.selectedKey,
+      ) ?? list.entries[0];
     return {
       list: {
         ...list,
-        incidents: list.incidents.map((card) => this.withLocalCursor(card)),
+        entries: list.entries.map((entry) => this.withLocalEntry(entry)),
       },
-      selectedId: selected?.id,
-    };
-  }
-
-  private async readCoveragePreview({
-    from,
-    to,
-  }: JournalWindow): Promise<CoverageView> {
-    const window = { from, to };
-    const preview = { open: false, loading: false, window };
-    try {
-      const list = await this.source.coverageGaps({
-        ...window,
-        beforeId: undefined,
-      });
-      return { ...preview, list };
-    } catch (error) {
-      return { ...preview, error: errorText(error) };
-    }
-  }
-
-  private refreshCoveragePreview(
-    force = false,
-    window: JournalWindow = this.snapshot.list ?? this.window(),
-  ): void {
-    const { coverage } = this.snapshot;
-    const matches =
-      coverage.window?.from === window.from && coverage.window.to === window.to;
-    if (!matches || (force && !coverage.loading))
-      void this.fetchCoverage(undefined, window, "preview");
-  }
-
-  private async fetchCoverage(
-    previous?: CoverageGapListResponse,
-    window = this.window(),
-    mode: "foreground" | "poll" | "preview" = "foreground",
-  ): Promise<void> {
-    if (!previous) this.loadedOlderGaps = false;
-    const beforeId = previous?.nextBeforeId ?? undefined;
-    const { from, to } = previous ?? window;
-    const generation = ++this.coverageGeneration;
-    this.backgroundCoverageGeneration =
-      mode === "foreground" ? undefined : generation;
-    const selectedAtRequest = this.snapshot.coverage.selectedId;
-    this.updateCoverage(
-      mode === "poll"
-        ? { loading: true }
-        : {
-            window: { from, to },
-            loading: true,
-            error: undefined,
-            list:
-              this.snapshot.coverage.list?.from === from &&
-              this.snapshot.coverage.list.to === to
-                ? this.snapshot.coverage.list
-                : undefined,
-          },
-    );
-    try {
-      const page = await this.source.coverageGaps({ from, to, beforeId });
-      if (generation !== this.coverageGeneration) return;
-      this.loadedOlderGaps = previous !== undefined;
-      const gaps = [...(previous?.gaps ?? []), ...page.gaps];
-      const { open, selectedId } = this.snapshot.coverage;
-      const selected =
-        open && previous && selectedId === selectedAtRequest
-          ? (page.gaps[0] ?? gaps.find(({ id }) => id === selectedId))
-          : gaps.find(({ id }) => id === selectedId);
-      this.updateCoverage({
-        window: { from, to },
-        list: { ...page, gaps },
-        selectedId: (selected ?? gaps[0])?.id,
-        loading: false,
-        error: undefined,
-      });
-    } catch (error) {
-      if (generation === this.coverageGeneration)
-        this.updateCoverage({ loading: false, error: errorText(error) });
-    }
-  }
-
-  private updateCoverage(change: Partial<CoverageView>): void {
-    this.update({ coverage: { ...this.snapshot.coverage, ...change } });
-  }
-
-  private closeCoverage(): CoverageView {
-    const coverage = this.snapshot.coverage;
-    const wasPaged = this.loadedOlderGaps;
-    this.coverageGeneration++;
-    this.loadedOlderGaps = false;
-    return {
-      ...coverage,
-      open: false,
-      loading: false,
-      ...(wasPaged ? { list: undefined, selectedId: undefined } : {}),
+      selectedKey: selected && journalEntryKey(selected),
     };
   }
 
@@ -599,35 +531,63 @@ export class JournalStore {
   }
 
   private async fetchOlder(
-    previous: IncidentListResponse,
+    previous: JournalPage,
     openFrom?: number,
   ): Promise<void> {
-    const { from, to, nextBeforeId } = previous;
-    if (nextBeforeId === null) return;
     const generation = this.generation + 1;
+    const { selectedKey, gapsOnly } = this.snapshot;
+    const entries: JournalEntry[] = [];
     let nextId: number | undefined;
     await this.load(
-      () =>
-        this.source.incidents({
-          nodeContains: this.snapshot.nodeContains,
-          from,
-          to,
-          beforeId: nextBeforeId,
-        }),
-      (page) => {
-        this.loadedOlder = true;
-        nextId = page.incidents[0]?.id;
+      async () => {
+        const keys = new Set(previous.entries.map(journalEntryKey));
+        const cursors = new Set<string>();
+        let last = previous.entries.at(-1);
+        let cursor = previous.nextCursor;
+        while (cursor !== null && this.generation === generation) {
+          if (cursors.has(cursor))
+            throw new Error("The collector repeated a journal cursor.");
+          cursors.add(cursor);
+          const page = await this.source.journal({ cursor });
+          if (page.from !== previous.from || page.to !== previous.to)
+            throw new Error("The collector changed the journal window.");
+          for (const entry of page.entries) {
+            const key = journalEntryKey(entry);
+            if (
+              keys.has(key) ||
+              (last && !journalPrecedes(last, entry)) ||
+              (gapsOnly && entry.kind !== "gap")
+            )
+              throw new Error(
+                "The collector returned journal rows out of order.",
+              );
+            keys.add(key);
+            entries.push(entry);
+            last = entry;
+            if (entry.kind === "incident") nextId ??= entry.incident.id;
+          }
+          cursor = page.nextCursor;
+          if (openFrom === undefined || nextId !== undefined) break;
+        }
+        return cursor;
+      },
+      (nextCursor) => {
+        this.windowPinned = true;
+        const next = entries[0];
         return {
           list: {
-            ...page,
-            incidents: [...previous.incidents, ...page.incidents].map((card) =>
-              this.withLocalCursor(card),
+            ...previous,
+            nextCursor,
+            entries: [...previous.entries, ...entries].map((entry) =>
+              this.withLocalEntry(entry),
             ),
           },
-          selectedId:
-            openFrom === undefined
-              ? (nextId ?? this.snapshot.selectedId)
-              : this.snapshot.selectedId,
+          selectedKey:
+            openFrom === undefined &&
+            next &&
+            selectedKey === this.snapshot.selectedKey
+              ? journalEntryKey(next)
+              : this.snapshot.selectedKey,
         };
       },
     );
@@ -673,6 +633,7 @@ export class JournalStore {
           detail: {
             id,
             queue: previous?.queue,
+            addressOffset: this.snapshot.detail?.addressOffset,
             offset: Math.min(
               offset ?? this.snapshot.detail?.offset ?? 0,
               Math.max(0, events.length - 1),
@@ -768,8 +729,10 @@ export class JournalStore {
         ? {
             list: {
               ...list,
-              incidents: list.incidents.map((card) =>
-                card.id === id ? this.withLocalCursor(card) : card,
+              entries: list.entries.map((entry) =>
+                entry.kind === "incident" && entry.incident.id === id
+                  ? this.withLocalEntry(entry)
+                  : entry,
               ),
             },
           }
@@ -795,6 +758,22 @@ export class JournalStore {
     };
   }
 
+  private withLocalEntry(entry: JournalEntry): JournalEntry {
+    if (entry.kind === "gap") return entry;
+    const { incident } = entry;
+    const cursor = this.readResults.get(incident.id)?.readThroughEventId;
+    if (cursor == null || cursor < (incident.readThroughEventId ?? 0))
+      return entry;
+    return {
+      ...entry,
+      incident: {
+        ...incident,
+        readThroughEventId: Math.min(cursor, incident.lastEventId),
+        unread: cursor < incident.lastEventId,
+      },
+    };
+  }
+
   private update(change: Partial<JournalSnapshot>): void {
     this.snapshot = { ...this.snapshot, ...change };
     for (const listener of this.listeners) listener();
@@ -815,6 +794,14 @@ function moved(
     top: 0,
     end: length - 1,
   }[move];
+}
+
+export function addressLineIndex(
+  lineStarts: readonly number[],
+  offset: number | null | undefined,
+): number {
+  const index = lineStarts.findLastIndex((start) => start <= (offset ?? 0));
+  return Math.max(0, index);
 }
 
 function errorText(error: unknown): string {

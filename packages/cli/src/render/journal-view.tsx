@@ -1,12 +1,9 @@
-import {
-  formatDuration,
-  type IncidentEvent,
-  type RecordedCoverageGap,
-} from "@ephorate/core";
+import type { IncidentEvent } from "@ephorate/core";
 import { Box, Text, useInput } from "ink";
 import { type ReactElement, useEffect } from "react";
 import wrapAnsi from "wrap-ansi";
-import type { JournalStore } from "./journal-store";
+import { addressLineIndex, type JournalStore } from "./journal-store";
+import { JournalTable } from "./journal-table";
 import {
   coverageGapWindow,
   journalDestination,
@@ -50,47 +47,36 @@ export function JournalView({
   focused,
   onQuit,
 }: JournalProps): ReactElement {
-  const { period, nodeContains, list, coverage } = snapshot;
+  const { period, nodeContains, list, gapsOnly } = snapshot;
   const textStyle = terminalStyle(undefined, colour, palette);
   const filterStyle = terminalStyle("action", colour, palette);
   const detail = pane === "detail" ? snapshot.detail : undefined;
-  const browsingGaps = pane === "list" && coverage.open;
+  const gap = pane === "detail" ? snapshot.gapDetail : undefined;
   const draft = pane === "list" ? snapshot.draft : undefined;
   const { readError } = focused ? snapshot : {};
-  const { loading, error } = focused
-    ? browsingGaps
-      ? coverage
-      : snapshot
-    : { loading: false };
+  const { loading, error } = focused ? snapshot : { loading: false };
   const incident = detail?.data?.incident;
   const position = detail?.queue
     ? `Unread ${detail.queue.index + 1} of ${detail.queue.ids.length} · `
     : "";
   const heading = incident ? (
-    `${position}#${incident.id} · ${journalSubject(incident.subject)} · ${journalState(incident.state)}${incident.unread ? " · unread" : ""}`
+    `${position}#${incident.id} · ${journalSubject(incident.subject)} · ${journalState(incident.state)}${incident.unread ? " · unread" : ""} · Live`
   ) : detail ? (
     `${position}Incident #${detail.id}`
+  ) : gap ? (
+    `Gap #${gap.id} · Collector / observations`
   ) : (
     <>
-      {browsingGaps ? (
-        "Collector observation gaps"
-      ) : (
-        <>
-          Node: <Text {...filterStyle}>{nodeContains ?? "all"}</Text>
-        </>
-      )}
+      Node: <Text {...filterStyle}>{nodeContains ?? "all"}</Text>
       {" · Period: "}
       <Text {...filterStyle}>{period.label}</Text>
+      {gapsOnly ? " · Gaps only · UTC" : " · UTC"}
     </>
   );
   const destination = incident && journalDestination(incident.subject);
-  const errorLabel = browsingGaps
-    ? "Coverage gaps unavailable"
-    : draft !== undefined
-      ? "Node filter"
-      : "Journal unavailable";
-  const cards = list?.incidents ?? [];
-  const gaps = coverage.list?.gaps ?? [];
+  const errorLabel =
+    draft !== undefined ? "Node filter" : "Journal unavailable";
+  const entries = list?.entries ?? [];
   const actions: readonly WatchAction[] =
     draft !== undefined
       ? [
@@ -98,27 +84,23 @@ export function JournalView({
           ["Esc", "cancel"],
           ["Ctrl-U", "clear"],
         ]
-      : detail
+      : gap
         ? [
             ["Esc", "close"],
-            ["←→", "incident"],
-            ["↑↓", "events"],
-            ["r", "new events"],
             ["q", "quit"],
-            ["PgUp/PgDn", "page"],
           ]
-        : browsingGaps
+        : detail
           ? [
-              ["Esc", "incidents"],
-              ...(gaps.length > 0 ? ([["↑↓", "scroll"]] as const) : []),
-              ["p", "period"],
-              ["r", "reload gaps"],
-              ["Tab", "nodes"],
+              ["Esc", "close"],
+              ["←→", "incident"],
+              ["↑↓", "scroll"],
+              ["r", "new events"],
               ["q", "quit"],
-              ...(gaps.length > 0 ? ([["PgUp/PgDn", "page"]] as const) : []),
+              ["PgUp/PgDn", "page"],
             ]
           : [
-              ...(cards.length
+              ...(gapsOnly ? ([["Esc", "all entries"]] as const) : []),
+              ...(entries.length
                 ? ([
                     ["↑↓", "select"],
                     ["Enter", "open"],
@@ -128,9 +110,9 @@ export function JournalView({
               ["p", "period"],
               ["Tab", "nodes"],
               ["q", "quit"],
-              ["g", "gaps"],
+              ...(gapsOnly ? [] : ([["g", "gaps only"]] as const)),
               ["r", "reload list"],
-              ...(cards.length ? ([["PgUp/PgDn", "page"]] as const) : []),
+              ...(entries.length ? ([["PgUp/PgDn", "page"]] as const) : []),
             ];
 
   // Reserve the header, footer and feedback before deciding which events fit.
@@ -138,63 +120,61 @@ export function JournalView({
   const available = Math.max(0, rows - 1);
   const hasData = detail
     ? detail.data !== undefined
-    : browsingGaps
-      ? coverage.list !== undefined
-      : list !== undefined;
+    : gap !== undefined || list !== undefined;
   const headers = [
     heading,
     ...(draft !== undefined
       ? [`Node filter: ${terminalText(draft)}_  (name or part; empty = all)`]
       : []),
-    ...(destination ? [destination] : []),
     ...(error ? [`${errorLabel}: ${terminalText(error)}`] : []),
     ...(readError ? [terminalText(readError)] : []),
     ...(loading && !hasData ? ["Loading…"] : []),
   ];
-  if (headers.length + 1 < available) {
-    if (browsingGaps)
-      headers.push("Intervals with no recorded collector activity.");
-    else if (pane === "list" && draft === undefined) {
-      const latest = coverage.list?.gaps[0];
-      const matchesTable =
-        !list ||
-        (coverage.window?.from === list.from && coverage.window.to === list.to);
-      if (matchesTable && !coverage.error && latest) {
-        const duration = formatDuration((latest.toMs - latest.fromMs) / 1000);
-        headers.push(
-          `Last observation gap: ${duration} · ended ${journalTime(latest.toMs / 1000)}`,
-        );
-      } else {
-        const preview = !matchesTable
-          ? "loading…"
-          : coverage.error
-            ? "unavailable"
-            : coverage.list
-              ? "none recorded in this period"
-              : "loading…";
-        headers.push(`Coverage gaps: ${preview}`);
-      }
-    }
-  }
-  const top = headers.slice(0, available);
+  const top = headers.slice(0, detail ? Math.max(0, available - 2) : available);
   const help = focused
     ? watchActionLines(actions, width).slice(
         0,
         Math.max(0, available - top.length - 1),
       )
     : [];
+  const eventLines = (event: IncidentEvent) =>
+    wrapped(
+      `${journalTime(event.observedAt)}  ${incident ? journalEventText(event, incident.subject) : ""}`,
+      width,
+    );
+  const addressLines = destination ? wrapped(destination, width) : [];
+  // Keep the address position in the text, not in rows that change on resize.
+  let length = 0;
+  const addressLineStarts = addressLines.map((line) => {
+    const start = length;
+    length += line.length;
+    return start;
+  });
+  const availableBody = available - top.length - help.length;
+  const firstEvent = detail?.data?.events[detail.offset];
+  const eventRows =
+    firstEvent === undefined ? 1 : eventLines(firstEvent).length;
+  const addressInBody =
+    addressLines.length > 0 &&
+    addressLines.length + Math.min(eventRows, availableBody) > availableBody;
+  if (!addressInBody && addressLines.length > 0)
+    top.splice(1, 0, ...addressLines);
   const bodyRows = available - top.length - help.length;
+  const showAddress =
+    addressInBody && detail?.offset === 0 && detail.addressOffset !== null;
+  const addressOffset = Math.min(
+    addressLineIndex(addressLineStarts, detail?.addressOffset),
+    Math.max(0, addressLines.length - bodyRows),
+  );
   const timeline =
-    detail?.data && incident
-      ? eventPage(detail.data.events, detail.offset, bodyRows, (event) =>
-          wrapped(
-            `${journalTime(event.observedAt)}  ${journalEventText(event, incident.subject)}`,
-            width,
-          ),
-        )
+    detail?.data && incident && !showAddress
+      ? eventPage(detail.data.events, detail.offset, bodyRows, eventLines)
       : undefined;
   // Only spend space on incident margins after fitting complete events.
-  const spareRows = bodyRows - (timeline?.lines.length ?? 0);
+  const addressPage = showAddress
+    ? addressLines.slice(addressOffset, addressOffset + bodyRows)
+    : [];
+  const spareRows = bodyRows - (timeline?.lines.length ?? addressPage.length);
   const contentMargin = detail && spareRows > 0 ? 1 : 0;
   const actionsMargin =
     help.length > 0 &&
@@ -204,9 +184,6 @@ export function JournalView({
       ? 1
       : 0;
   const budget = detail ? bodyRows : bodyRows - actionsMargin;
-  const gapPage = browsingGaps
-    ? coverageRows(gaps, coverage.selectedId, width, budget)
-    : undefined;
   // Depend on the complete event IDs, not on a fetched page or a snapshot object.
   const visible = timeline?.ids.join(",") ?? "";
   const incidentId = incident?.id;
@@ -250,54 +227,54 @@ export function JournalView({
       if (input === "q") onQuit();
       else if (key.escape) journal.back();
       else if (input === "r") journal.refresh();
+      else if (gap) return;
       else if (detail && key.leftArrow) journal.nextIncident(-1);
       else if (detail && key.rightArrow) journal.nextIncident(1);
-      else if (!detail && !browsingGaps && input === "g")
-        journal.openCoverage();
-      else if (!detail && !browsingGaps && key.return) journal.openSelected();
-      else if (!detail && !browsingGaps && input === "n") journal.beginFilter();
+      else if (!detail && input === "g") journal.filterGaps();
+      else if (!detail && key.return) journal.openSelected();
+      else if (!detail && input === "n") journal.beginFilter();
       else if (!detail && input === "p") journal.nextPeriod();
       else {
         const move = moveOf(input, key);
         if (move !== undefined)
           journal.move(
             move,
-            (gapPage?.count ?? timeline?.ids.length) || budget,
+            timeline?.ids.length || Math.max(1, budget - 1),
+            addressInBody && bodyRows > 0
+              ? { lineStarts: addressLineStarts, pageSize: bodyRows }
+              : undefined,
           );
       }
     },
     { isActive: focused },
   );
 
-  const selected = Math.max(
-    0,
-    cards.findIndex(({ id }) => id === snapshot.selectedId),
-  );
-  const first = Math.max(0, selected - budget + 1);
+  const showTable =
+    !detail &&
+    !gap &&
+    draft === undefined &&
+    list &&
+    budget > 0 &&
+    entries.length > 0;
   let content: string[] = [];
   if (draft === undefined && budget > 0) {
     if (detail) {
-      content = timeline?.lines ?? [];
+      content = showAddress ? addressPage : (timeline?.lines ?? []);
       if (detail.data && !content.length && !loading) content = ["No events."];
-    } else if (gapPage) {
-      content = gapPage.lines;
-      if (!content.length && coverage.list && !error)
-        content = ["No collector gaps recorded in this period."];
-    } else if (cards.length > 0) {
-      content = cards.slice(first, first + budget).map((card, index) => {
-        const cursor = first + index === selected ? ">" : " ";
-        const unread = card.unread ? "*" : " ";
-        const repeatsRecovery =
-          card.state === "recovered" && card.lastEvent.kind === "recovered";
-        const preview = journalEventText(
-          card.lastEvent,
-          card.subject,
-          !repeatsRecovery,
-        );
-        return `${cursor} ${unread} #${card.id}  ${journalState(card.state)}  ${journalSubject(card.subject)}  ${preview}`;
-      });
-    } else if (list && !error) {
-      content = ["No incidents recorded in this period."];
+    } else if (gap) {
+      content = [
+        ...wrapped(coverageGapWindow(gap), width),
+        gap.reason === "restart"
+          ? "Inferred at startup"
+          : "Between collector ticks",
+        ...wrapped("Interval without recorded collector activity.", width),
+      ].slice(0, budget);
+    } else if (list && entries.length === 0 && !error) {
+      content = [
+        gapsOnly
+          ? "No collector gaps recorded in this period."
+          : "No incidents or collector gaps recorded in this period.",
+      ];
     }
   }
 
@@ -317,10 +294,24 @@ export function JournalView({
           ))}
         </Box>
       )}
+      {showTable && (
+        <JournalTable
+          entries={entries}
+          selectedKey={snapshot.selectedKey}
+          from={list.from}
+          to={list.to}
+          columns={width}
+          rows={budget}
+          colour={colour}
+          palette={palette}
+        />
+      )}
       {help.length > 0 && (
         <Box
           marginTop={
-            content.length > 0 || draft !== undefined ? actionsMargin : 0
+            content.length > 0 || showTable || draft !== undefined
+              ? actionsMargin
+              : 0
           }
         >
           <WatchActions lines={help} colour={colour} palette={palette} />
@@ -332,48 +323,6 @@ export function JournalView({
 
 function wrapped(text: string, width: number): string[] {
   return wrapAnsi(text, width, { hard: true, trim: false }).split("\n");
-}
-
-function coverageRows(
-  gaps: readonly RecordedCoverageGap[],
-  selectedId: number | undefined,
-  width: number,
-  budget: number,
-): { lines: string[]; count: number } {
-  if (!gaps.length || budget <= 0) return { lines: [], count: 0 };
-  const selected = Math.max(
-    0,
-    gaps.findIndex(({ id }) => id === selectedId),
-  );
-  const linesAt = (index: number): string[] => {
-    const gap = gaps[index];
-    if (!gap) return [];
-    const marker = index === selected ? ">" : " ";
-    const reason =
-      gap.reason === "restart"
-        ? "Inferred at startup"
-        : "Between collector ticks";
-    return wrapped(`${marker} ${coverageGapWindow(gap)} · ${reason}`, width);
-  };
-  const lines = linesAt(selected).slice(0, budget);
-  let count = 1;
-  for (let index = selected - 1; index >= 0 && lines.length < budget; index--) {
-    const preceding = linesAt(index);
-    if (lines.length + preceding.length > budget) break;
-    lines.unshift(...preceding);
-    count++;
-  }
-  for (
-    let index = selected + 1;
-    index < gaps.length && lines.length < budget;
-    index++
-  ) {
-    const following = linesAt(index);
-    if (lines.length + following.length > budget) break;
-    lines.push(...following);
-    count++;
-  }
-  return { lines, count };
 }
 
 function eventPage(

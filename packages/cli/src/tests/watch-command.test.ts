@@ -8,10 +8,11 @@ import { runWatch } from "../commands/watch";
 import { UsageError } from "../exit-code";
 import type { JournalSource } from "../render/journal-store";
 import {
+  incidentEntry,
   journalCard,
   journalDetail,
   journalEvent,
-  journalGapPage,
+  journalPage,
 } from "./journal-data";
 import { ephor } from "./run-binary";
 import { closedPortUrl, stateOf, TOKEN } from "./test-server";
@@ -198,7 +199,7 @@ describe("runWatch", () => {
   ] as const)(
     "keeps the final cell on a clock tick in $mode and erases shorter tails",
     async ({ mode, colour, theme }) => {
-      const terminal = fakeTerminal(40);
+      const terminal = fakeTerminal(43);
       terminal.stdout.getColorDepth = () => 24;
       const address = "http://127.0.0.1:31556";
       const state = stateOf({ name: "achilles", status: "ok" });
@@ -207,13 +208,7 @@ describe("runWatch", () => {
         intervalMs: 60_000,
         source: { apiUrl: address, state: async () => state },
         journalSource: {
-          coverageGaps: async (query) => journalGapPage(query),
-          incidents: async () => ({
-            from: 0,
-            to: 1,
-            incidents: [],
-            nextBeforeId: null,
-          }),
+          journal: async () => journalPage(),
           unreadIncidents: async () => ({ count: 9 }),
           incident: async (id) => journalDetail(id, []),
           markIncidentRead: async () => ({
@@ -226,7 +221,7 @@ describe("runWatch", () => {
         colour,
         theme,
       });
-      const clockText = /9 unread\).*?• (\d\d:\d\d:\d\dZ)/g;
+      const clockText = /9 unread\).*?• (\d\d:\d\d:\d\d UTC)/g;
       const clockValues = () =>
         new Set(
           Array.from(terminal.output().matchAll(clockText), ([, time]) => time),
@@ -277,13 +272,8 @@ describe("runWatch", () => {
       ...refusing(true, address),
       source: { apiUrl: address, state: async () => state },
       journalSource: {
-        coverageGaps: async (query) => journalGapPage(query),
-        incidents: async () => ({
-          from: 0,
-          to: 1,
-          incidents: [journalCard(8, event)],
-          nextBeforeId: null,
-        }),
+        journal: async () =>
+          journalPage({}, [incidentEntry(journalCard(8, event))]),
         unreadIncidents: async () => ({ count: 1 }),
         incident: () => {
           requested.resolve();
@@ -300,7 +290,7 @@ describe("runWatch", () => {
     try {
       await until(() => terminal.output().includes("[Nodes]"));
       terminal.stdin.write("\t");
-      await until(() => terminal.output().includes("> * #8"));
+      await until(() => terminal.output().includes("LAST OBSERVATION"));
       terminal.stdin.write("\r");
       await requested.promise;
       const before = terminal.output().length;
@@ -343,13 +333,11 @@ describe("runWatch", () => {
         state: async () => stateOf({ name: "gateway", status: "ok" }),
       },
       journalSource: {
-        coverageGaps: async (query) => journalGapPage(query),
-        incidents: async () => ({
-          from: 0,
-          to: 1,
-          nextBeforeId: null,
-          incidents: [card, journalCard(7, journalEvent(11))],
-        }),
+        journal: async () =>
+          journalPage({}, [
+            incidentEntry(card),
+            incidentEntry(journalCard(7, journalEvent(11))),
+          ]),
         unreadIncidents: async () => ({ count: 2 }),
         incident: async (id, { afterEventId }) => {
           if (id === 7) return journalDetail(7, []);
@@ -369,7 +357,7 @@ describe("runWatch", () => {
     try {
       await until(() => terminal.output().includes("[Nodes]"));
       terminal.stdin.write("\t");
-      await until(() => terminal.output().includes("> * #8"));
+      await until(() => terminal.output().includes("LAST OBSERVATION"));
       terminal.stdin.write("\r");
       await until(() => mark.mock.calls.length === 1);
       terminal.stdin.write("j");

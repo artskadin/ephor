@@ -1,16 +1,14 @@
-import type {
-  CoverageGapListResponse,
-  IncidentListResponse,
-  IncidentReadState,
-} from "@ephorate/core";
+import type { IncidentReadState, JournalPage } from "@ephorate/core";
 import { describe, expect, it, vi } from "vitest";
 import {
+  gapEntry,
+  incidentEntry,
   JOURNAL_NOW,
   journalCard,
   journalDetail,
   journalEvent,
   journalGap,
-  journalGapPage,
+  journalPage,
 } from "../../tests/journal-data";
 import { type JournalSource, JournalStore } from "../journal-store";
 
@@ -21,16 +19,13 @@ function fixture(
   collectorNow = () => JOURNAL_NOW,
 ) {
   const source = {
-    incidents: vi.fn<JournalSource["incidents"]>(
-      async ({ from = 0, to = JOURNAL_NOW + 1 }) => ({
-        from,
-        to,
-        nextBeforeId: null,
-        incidents: [journalCard(42, journalEvent(5))],
-      }),
-    ),
-    coverageGaps: vi.fn<JournalSource["coverageGaps"]>(async (query) =>
-      journalGapPage(query),
+    journal: vi.fn<JournalSource["journal"]>(async (query) =>
+      journalPage(
+        "cursor" in query
+          ? undefined
+          : { from: query.from ?? 0, to: query.to ?? JOURNAL_NOW + 1 },
+        [incidentEntry(journalCard(42, journalEvent(5)))],
+      ),
     ),
     unreadIncidents: vi.fn<JournalSource["unreadIncidents"]>(async () => ({
       count: 0,
@@ -52,11 +47,10 @@ function fixture(
 describe("JournalStore", () => {
   it("loads lazily and keeps the node search and collector time on poll", async () => {
     const { journal, source } = fixture();
-    expect(source.incidents).not.toHaveBeenCalled();
-    expect(source.coverageGaps).not.toHaveBeenCalled();
+    expect(source.journal).not.toHaveBeenCalled();
     journal.toggle();
     await turn();
-    expect(source.incidents).toHaveBeenCalledWith({
+    expect(source.journal).toHaveBeenCalledWith({
       nodeContains: undefined,
       from: JOURNAL_NOW + 1 - 86_400,
       to: JOURNAL_NOW + 1,
@@ -66,30 +60,14 @@ describe("JournalStore", () => {
     journal.editFilter("old");
     journal.applyFilter();
     await turn();
-    expect(source.incidents).toHaveBeenLastCalledWith({
+    expect(source.journal).toHaveBeenLastCalledWith({
       nodeContains: "old",
       from: JOURNAL_NOW + 1 - 7 * 86_400,
       to: JOURNAL_NOW + 1,
     });
-    expect(source.coverageGaps.mock.calls).toEqual([
-      [
-        {
-          from: JOURNAL_NOW + 1 - 86_400,
-          to: JOURNAL_NOW + 1,
-          beforeId: undefined,
-        },
-      ],
-      [
-        {
-          from: JOURNAL_NOW + 1 - 7 * 86_400,
-          to: JOURNAL_NOW + 1,
-          beforeId: undefined,
-        },
-      ],
-    ]);
     journal.onPoll(1);
     await turn();
-    expect(source.incidents).toHaveBeenLastCalledWith({
+    expect(source.journal).toHaveBeenLastCalledWith({
       nodeContains: "old",
       from: JOURNAL_NOW + 1 - 7 * 86_400,
       to: JOURNAL_NOW + 1,
@@ -97,222 +75,186 @@ describe("JournalStore", () => {
     expect(source.markIncidentRead).not.toHaveBeenCalled();
   });
 
-  it.each(["data", "an error"])(
-    "ignores %s from an older gap page after changing periods",
-    async (outcome) => {
-      const delayed = Promise.withResolvers<CoverageGapListResponse>();
-      const coverageGaps = vi
-        .fn<JournalSource["coverageGaps"]>()
-        .mockImplementationOnce(async (query) =>
-          journalGapPage(query, [journalGap(20)], 20),
-        )
-        .mockImplementationOnce(() => delayed.promise)
-        .mockImplementation(async (query) =>
-          journalGapPage(query, [journalGap(7)]),
-        );
-      const { journal } = fixture({ coverageGaps });
-      journal.onPoll(1);
-      expect(coverageGaps).not.toHaveBeenCalled();
-      journal.toggle();
-      await turn();
-      journal.openCoverage();
-      journal.move("down", 1);
-      journal.nextPeriod();
-      await turn();
-      if (outcome === "data")
-        delayed.resolve(journalGapPage({}, [journalGap(2)]));
-      else delayed.reject(new Error("old page failed"));
-      await turn();
-      expect(journal.read().coverage.list?.gaps.map(({ id }) => id)).toEqual([
-        7,
-      ]);
-      expect(journal.read().coverage.error).toBeUndefined();
-      expect(journal.read().coverage.open).toBe(true);
-      expect(journal.read().period.label).toBe("7d");
-      journal.toggle();
-      journal.onPoll(2);
-      expect(coverageGaps).toHaveBeenCalledTimes(3);
-    },
-  );
-
-  it("uses the original gap window across pages and leaves incident selection alone", async () => {
+  it("uses a separate API filter for gaps and restores the mixed window and selection", async () => {
     let now = JOURNAL_NOW;
-    const coverageGaps = vi
-      .fn<JournalSource["coverageGaps"]>()
-      .mockImplementation(async (query) =>
-        query.beforeId === undefined
-          ? journalGapPage(query, [journalGap(10), journalGap(8)], 8)
-          : journalGapPage(query, [journalGap(5)]),
-      );
-    const { journal, source } = fixture({ coverageGaps }, () => now);
+    const gap = gapEntry(journalGap(8));
+    const request = vi
+      .fn<JournalSource["journal"]>()
+      .mockResolvedValueOnce(
+        journalPage({}, [incidentEntry(journalCard(9)), gap]),
+      )
+      .mockResolvedValueOnce(journalPage({}, [gap]));
+    const { journal, source } = fixture({ journal: request }, () => now);
     journal.toggle();
     await turn();
-    journal.openCoverage();
+    journal.move("down", 1);
+    journal.filterGaps();
     now += 86_400;
-    journal.move("pageDown", 2);
     await turn();
-    expect(coverageGaps).toHaveBeenLastCalledWith({
+    expect(request).toHaveBeenLastCalledWith({
+      kind: "gap",
+      nodeContains: undefined,
       from: JOURNAL_NOW + 1 - 86_400,
       to: JOURNAL_NOW + 1,
-      beforeId: 8,
     });
-    expect(journal.read().coverage.list?.gaps.map(({ id }) => id)).toEqual([
-      10, 8, 5,
-    ]);
-    expect(journal.read().coverage.selectedId).toBe(5);
+    journal.openSelected();
+    expect(journal.read().gapDetail?.id).toBe(8);
     journal.back();
-    await turn();
-    expect(coverageGaps).toHaveBeenLastCalledWith({
-      from: JOURNAL_NOW + 1 - 86_400,
-      to: JOURNAL_NOW + 1,
-      beforeId: undefined,
-    });
-    journal.onPoll(1);
-    await turn();
-    expect(coverageGaps).toHaveBeenLastCalledWith({
-      from: now + 1 - 86_400,
-      to: now + 1,
-      beforeId: undefined,
-    });
-    expect(journal.read().selectedId).toBe(42);
+    expect(journal.read().gapsOnly).toBe(true);
+    journal.back();
+    expect(journal.read().gapsOnly).toBe(false);
+    expect(journal.read().selectedKey).toBe("gap:8");
+    expect(journal.read().list?.entries).toHaveLength(2);
+    expect(source.incident).not.toHaveBeenCalled();
     expect(source.markIncidentRead).not.toHaveBeenCalled();
   });
 
-  it("uses the incident table's fixed window after leaving gap browsing", async () => {
+  it("pins the gap filter from an older mixed page until a manual reload", async () => {
     let now = JOURNAL_NOW;
-    const incidents = vi
-      .fn<JournalSource["incidents"]>()
-      .mockImplementation(
-        async ({ from = 0, to = JOURNAL_NOW + 1, beforeId }) => ({
-          from,
-          to,
-          incidents: [journalCard(beforeId === undefined ? 42 : 40)],
-          nextBeforeId: beforeId === undefined ? 42 : null,
-        }),
-      );
-    const { journal, source } = fixture({ incidents }, () => now);
+    const window = { from: now + 1 - 86_400, to: now + 1 };
+    const gap = gapEntry(journalGap(8, (window.from + 2) * 1000));
+    const request = vi
+      .fn<JournalSource["journal"]>()
+      .mockImplementation(async (query) => {
+        if ("cursor" in query) return journalPage(window, [gap]);
+        if (query.kind === "gap")
+          return journalPage(
+            { from: query.from ?? window.from, to: query.to ?? window.to },
+            query.from === window.from ? [gap] : [],
+          );
+        return journalPage(window, [incidentEntry(journalCard(9))], "older");
+      });
+    const { journal } = fixture({ journal: request }, () => now);
     journal.toggle();
     await turn();
     journal.move("down", 1);
     await turn();
-    journal.openCoverage();
-    now += 2 * 86_400;
+    expect(journal.read().selectedKey).toBe("gap:8");
+
+    now += 120;
+    journal.filterGaps();
+    await turn();
+    expect(journal.read().list).toMatchObject({ ...window, entries: [gap] });
+    const requests = request.mock.calls.length;
+    journal.onPoll(1);
+    await turn();
+    expect(request).toHaveBeenCalledTimes(requests);
+    expect(journal.read().list).toMatchObject({ ...window, entries: [gap] });
+
     journal.refresh();
     await turn();
-    expect(journal.read().coverage.list?.to).toBe(now + 1);
+    expect(journal.read().list).toMatchObject({ to: now + 1, entries: [] });
+    journal.onPoll(2);
+    await turn();
+    expect(request).toHaveBeenCalledTimes(requests + 2);
     journal.back();
-    await turn();
-    expect(source.coverageGaps).toHaveBeenLastCalledWith({
-      from: JOURNAL_NOW + 1 - 86_400,
-      to: JOURNAL_NOW + 1,
-      beforeId: undefined,
-    });
-    expect(journal.read().selectedId).toBe(40);
+    expect(journal.read().list).toMatchObject(window);
+    expect(journal.read().selectedKey).toBe("gap:8");
   });
 
-  it("advances on the next poll after a slow preview fails", async () => {
-    let now = JOURNAL_NOW;
-    const delayed = Promise.withResolvers<CoverageGapListResponse>();
-    const coverageGaps = vi
-      .fn<JournalSource["coverageGaps"]>()
-      .mockImplementationOnce(() => delayed.promise)
-      .mockImplementation(async (query) => journalGapPage(query));
-    const { journal } = fixture({ coverageGaps }, () => now);
-    journal.toggle();
-    await turn();
-    journal.onPoll(++now);
-    await turn();
-    expect(coverageGaps).toHaveBeenCalledTimes(1);
+  it.each(["manual reload", "return to tab"] as const)(
+    "lets %s replace an unfinished pinned gap request",
+    async (action) => {
+      let now = JOURNAL_NOW;
+      const window = { from: now + 1 - 86_400, to: now + 1 };
+      const gap = gapEntry(journalGap(8, (window.from + 2) * 1000));
+      const slow = Promise.withResolvers<JournalPage>();
+      const request = vi
+        .fn<JournalSource["journal"]>()
+        .mockResolvedValueOnce(
+          journalPage(window, [incidentEntry(journalCard(9))], "older"),
+        )
+        .mockResolvedValueOnce(journalPage(window, [gap]))
+        .mockReturnValueOnce(slow.promise)
+        .mockImplementation(async (query) => {
+          if ("cursor" in query) throw new Error("expected first page");
+          return journalPage(
+            { from: query.from ?? window.from, to: query.to ?? window.to },
+            query.from === window.from ? [gap] : [],
+          );
+        });
+      const { journal } = fixture({ journal: request }, () => now);
+      journal.toggle();
+      await turn();
+      journal.move("down", 1);
+      await turn();
+      now += 120;
+      journal.filterGaps();
+      expect(journal.read().loading).toBe(true);
+      expect(journal.read().list).toBeUndefined();
 
-    delayed.reject(new Error("collector timed out"));
-    await turn();
-    expect(journal.read().coverage.error).toBe("collector timed out");
-    journal.onPoll(++now);
-    await turn();
-    expect(journal.read().coverage.list?.to).toBe(now + 1);
-    expect(journal.read().coverage.error).toBeUndefined();
-  });
-
-  it("changes the incident period without waiting for its old preview", async () => {
-    const delayed = Promise.withResolvers<CoverageGapListResponse>();
-    const coverageGaps = vi
-      .fn<JournalSource["coverageGaps"]>()
-      .mockImplementationOnce(() => delayed.promise)
-      .mockImplementation(async (query) =>
-        journalGapPage(query, [journalGap(7)]),
-      );
-    const { journal } = fixture({ coverageGaps });
-    journal.toggle();
-    await turn();
-    expect(journal.read().coverage.loading).toBe(true);
-
-    journal.nextPeriod();
-    await turn();
-    const from = JOURNAL_NOW + 1 - 7 * 86_400;
-    expect(journal.read().list?.from).toBe(from);
-    expect(journal.read().coverage.list?.from).toBe(from);
-    delayed.resolve(journalGapPage({}, [journalGap(2)]));
-    await turn();
-    expect(journal.read().period.label).toBe("7d");
-    expect(journal.read().coverage.list?.gaps.map(({ id }) => id)).toEqual([7]);
-  });
+      if (action === "manual reload") journal.refresh();
+      else {
+        journal.toggle();
+        journal.toggle();
+      }
+      await turn();
+      const expected =
+        action === "manual reload"
+          ? { from: now + 1 - 86_400, to: now + 1, entries: [] }
+          : { ...window, entries: [gap] };
+      expect(journal.read().list).toMatchObject(expected);
+      expect(journal.read().loading).toBe(false);
+      expect(request).toHaveBeenCalledTimes(4);
+      slow.resolve(journalPage(window));
+      await turn();
+      expect(journal.read().list).toMatchObject(expected);
+    },
+  );
 
   it("does not show a late response from a different filter", async () => {
-    const pending = Promise.withResolvers<IncidentListResponse>();
+    const pending = Promise.withResolvers<JournalPage>();
     const request = vi
-      .fn<JournalSource["incidents"]>()
+      .fn<JournalSource["journal"]>()
       .mockImplementationOnce(() => pending.promise)
       .mockResolvedValue({
-        incidents: [journalCard(2)],
+        entries: [incidentEntry(journalCard(2))],
         from: 2,
         to: 3,
-        nextBeforeId: null,
+        nextCursor: null,
       });
-    const { journal } = fixture({ incidents: request });
+    const { journal } = fixture({ journal: request });
     journal.toggle();
     journal.nextPeriod();
     await turn();
     pending.resolve({
-      incidents: [journalCard(1)],
+      entries: [incidentEntry(journalCard(1))],
       from: 1,
       to: 3,
-      nextBeforeId: null,
+      nextCursor: null,
     });
     await turn();
-    expect(journal.read().list?.incidents.map(({ id }) => id)).toEqual([2]);
+    expect(journal.read().selectedKey).toBe("incident:2");
     expect(journal.read().period.label).toBe("7d");
   });
 
   it("preserves the window when loading older cards and keeps the selection by id", async () => {
     const request = vi
-      .fn<JournalSource["incidents"]>()
+      .fn<JournalSource["journal"]>()
       .mockResolvedValueOnce({
-        incidents: [journalCard(9), journalCard(8)],
+        entries: [incidentEntry(journalCard(9)), gapEntry(journalGap(8))],
         from: 123,
         to: 456,
-        nextBeforeId: 8,
+        nextCursor: "older",
       })
       .mockResolvedValueOnce({
-        incidents: [journalCard(5)],
+        entries: [incidentEntry(journalCard(5))],
         from: 123,
         to: 456,
-        nextBeforeId: null,
+        nextCursor: null,
       });
-    const { journal } = fixture({ incidents: request });
+    const { journal } = fixture({ journal: request });
     journal.toggle();
     await turn();
     journal.move("pageDown", 2);
     await turn();
-    expect(request).toHaveBeenLastCalledWith({
-      nodeContains: undefined,
-      from: 123,
-      to: 456,
-      beforeId: 8,
-    });
-    expect(journal.read().list?.incidents.map(({ id }) => id)).toEqual([
-      9, 8, 5,
+    expect(request).toHaveBeenLastCalledWith({ cursor: "older" });
+    expect(journal.read().list?.entries.map((row) => row.kind)).toEqual([
+      "incident",
+      "gap",
+      "incident",
     ]);
-    expect(journal.read().selectedId).toBe(5);
+    expect(journal.read().selectedKey).toBe("incident:5");
     journal.onPoll(1234);
     expect(request).toHaveBeenCalledTimes(2);
   });
@@ -374,18 +316,31 @@ describe("JournalStore", () => {
   });
 
   it("opens the next card across pages using the same window and node filter", async () => {
-    const incidents = vi
-      .fn<JournalSource["incidents"]>()
-      .mockImplementation(async ({ beforeId }) => ({
-        incidents:
-          beforeId === undefined
-            ? [journalCard(9), journalCard(8)]
-            : [journalCard(5)],
-        from: 123,
-        to: 456,
-        nextBeforeId: beforeId === undefined ? 8 : null,
-      }));
-    const { journal, source } = fixture({ incidents });
+    const request = vi
+      .fn<JournalSource["journal"]>()
+      .mockImplementation(async (query) => {
+        if (!("cursor" in query))
+          return journalPage(
+            {},
+            [incidentEntry(journalCard(9)), incidentEntry(journalCard(8))],
+            "gap-page",
+          );
+        if (query.cursor === "gap-page")
+          return journalPage(
+            {},
+            [gapEntry(journalGap(8, JOURNAL_NOW * 1000 - 1))],
+            "incident-page",
+          );
+        return journalPage({}, [
+          incidentEntry(
+            journalCard(5, {
+              ...journalEvent(5),
+              observedAt: JOURNAL_NOW - 1,
+            }),
+          ),
+        ]);
+      });
+    const { journal, source } = fixture({ journal: request });
     journal.toggle();
     journal.beginFilter();
     journal.editFilter("gate");
@@ -397,12 +352,7 @@ describe("JournalStore", () => {
     await turn();
     journal.nextIncident(1);
     await turn();
-    expect(incidents).toHaveBeenLastCalledWith({
-      nodeContains: "gate",
-      from: 123,
-      to: 456,
-      beforeId: 8,
-    });
+    expect(request).toHaveBeenLastCalledWith({ cursor: "incident-page" });
     expect(journal.read().detail?.id).toBe(5);
     journal.nextIncident(-1);
     await turn();
@@ -410,7 +360,7 @@ describe("JournalStore", () => {
     journal.back();
     expect(journal.read()).toMatchObject({
       active: true,
-      selectedId: 8,
+      selectedKey: "incident:8",
       nodeContains: "gate",
     });
     expect(source.markIncidentRead).not.toHaveBeenCalled();
@@ -524,7 +474,9 @@ describe("JournalStore", () => {
       [8, 14],
     ]);
     expect(journal.read().readError).toBeUndefined();
-    expect(journal.read().list?.incidents[0]?.readThroughEventId).toBe(14);
+    expect(journal.read().list?.entries[0]).toMatchObject({
+      incident: { readThroughEventId: 14 },
+    });
   });
 
   it("reports a pending prefix that cannot be saved on exit without looping", async () => {
@@ -583,13 +535,13 @@ describe("JournalStore", () => {
 
 function progressFixture(overrides: Partial<JournalSource>) {
   return fixture({
-    incidents: async () => ({
+    journal: async () => ({
       from: 100,
       to: JOURNAL_NOW + 1,
-      nextBeforeId: null,
-      incidents: [
-        journalCard(8, journalEvent(14)),
-        journalCard(7, journalEvent(11)),
+      nextCursor: null,
+      entries: [
+        incidentEntry(journalCard(8, journalEvent(14))),
+        incidentEntry(journalCard(7, journalEvent(11))),
       ],
     }),
     incident: async (id) =>

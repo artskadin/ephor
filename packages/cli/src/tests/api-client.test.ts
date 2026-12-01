@@ -3,12 +3,15 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { ApiClient, ApiError } from "../api-client";
 import {
+  gapEntry,
+  incidentEntry,
   JOURNAL_NOW,
   journalCard,
   journalDetail,
   journalEvent,
   journalGap,
   journalGapPage,
+  journalPage,
 } from "./journal-data";
 import {
   closed,
@@ -22,6 +25,41 @@ import {
 const cleanups: (() => Promise<void>)[] = [];
 
 describe("ApiClient journal", () => {
+  it("uses the mixed route and treats its cursor as opaque", async () => {
+    const gap = gapEntry(journalGap(42));
+    const card = incidentEntry(journalCard(42, journalEvent(43), "old-oslo"));
+    const answer = journalPage({}, [card, gap], "older_page");
+    const collector = await collectorOf(stateOf(), { journalPage: answer });
+    cleanups.push(collector.close);
+    const client = new ApiClient({ apiUrl: collector.url, token: TOKEN });
+    await expect(
+      client.journal({ nodeContains: "slo", from: answer.from, to: answer.to }),
+    ).resolves.toEqual(answer);
+    await expect(client.journal({ cursor: "prior_cursor" })).resolves.toEqual(
+      answer,
+    );
+    expect(collector.requests.map(({ url }) => url)).toEqual([
+      `/api/journal?nodeContains=slo&from=${answer.from}&to=${answer.to}`,
+      "/api/journal?cursor=prior_cursor",
+    ]);
+  });
+
+  it.each([
+    journalPage({}, [
+      gapEntry(journalGap(42)),
+      incidentEntry(journalCard(42, journalEvent(43))),
+    ]),
+    journalPage({}, [gapEntry(journalGap(42)), gapEntry(journalGap(42))]),
+    journalPage({}, [], "older_page"),
+    journalPage({}, [gapEntry(journalGap(42, (JOURNAL_NOW + 1) * 1000))]),
+  ])("rejects an invalid mixed chronology page", async (page) => {
+    const apiUrl = await serverAnswering(200, JSON.stringify(page));
+    const client = new ApiClient({ apiUrl, token: TOKEN });
+    await expect(client.journal({})).rejects.toMatchObject({
+      failure: "bad-answer",
+    });
+  });
+
   it("requests a coverage gap page without incident fields or writes", async () => {
     const query = {
       from: JOURNAL_NOW - 10,
