@@ -105,7 +105,7 @@ describe("WatchStore", () => {
     expect(first).toEqual({
       sinceMs: NOW_MS + 1000,
       message: "gone",
-      isUnreadable: false,
+      kind: "unreachable",
     });
     expect(store.read().updatedMs).toBe(NOW_MS);
   });
@@ -206,7 +206,73 @@ describe("WatchStore", () => {
     await until(() => sent.length >= 1);
 
     expect(sent[0]?.[0]).toBe("ephor: collector needs an update");
-    expect(store.read().outage?.isUnreadable).toBe(true);
+    expect(store.read().outage?.kind).toBe("incompatible");
+  });
+
+  it("updates the diagnosis during an interruption without moving its start", async () => {
+    let now = NOW_MS;
+    let failure = new ApiError("refused", "connection refused");
+    const sent: string[] = [];
+    const store = storeOf(
+      {
+        apiUrl: "http://127.0.0.1:31556",
+        state: async () => {
+          throw failure;
+        },
+      },
+      () => now,
+      async (title) => {
+        sent.push(title);
+      },
+    );
+    await until(() => store.read().outage?.kind === "unreachable");
+    now += 10_000;
+    failure = new ApiError(
+      "incompatible",
+      "collector returned the old state shape",
+    );
+    await until(() => store.read().outage?.kind === "incompatible");
+    expect(store.read().outage).toEqual({
+      sinceMs: NOW_MS,
+      kind: "incompatible",
+      message: failure.message,
+    });
+    expect(store.read().updatedMs).toBe(NOW_MS);
+    expect(sent).toEqual(["ephor: collector unreachable"]);
+  });
+
+  it("replaces a startup refusal with a token error in the same interruption", async () => {
+    let now = NOW_MS;
+    let failure = new ApiError(
+      "rejected",
+      "answered 503: collector is starting",
+    );
+    const sent: string[] = [];
+    const store = storeOf(
+      {
+        apiUrl: "http://127.0.0.1:31556",
+        state: async () => {
+          throw failure;
+        },
+      },
+      () => now,
+      async (title) => {
+        sent.push(title);
+      },
+    );
+    now += 1_000;
+    await until(
+      () =>
+        store.read().outage?.message.includes("collector is starting") ?? false,
+    );
+    const first = store.read().outage;
+    now += 10_000;
+    failure = new ApiError("unauthorized", "the collector rejected the token");
+    await until(() => store.read().outage?.message === failure.message);
+
+    expect(store.read().outage).toEqual({ ...first, message: failure.message });
+    expect(store.read().updatedMs).toBe(NOW_MS);
+    expect(sent).toEqual(["ephor: collector API request rejected"]);
   });
 
   // With the collector gone no node can turn stale in `watch`: the loss
@@ -235,7 +301,7 @@ describe("WatchStore", () => {
     ]);
     expect(sent[1]?.[0]).toBe("ephor: collector back");
     expect(sent[1]?.[1]).toMatch(
-      /^http:\/\/127\.0\.0\.1:31556 answers again, silent since \d\d:\d\d:\d\d$/,
+      /^http:\/\/127\.0\.0\.1:31556 answers again, no usable state since \d\d:\d\d:\d\d$/,
     );
     expect(sent).toHaveLength(2);
   });

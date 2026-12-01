@@ -64,6 +64,11 @@ export function JournalView({
         ? `Coverage gaps · Period: ${period.label}`
         : `Node: ${node ?? "all"} · Period: ${period.label}`;
   const destination = incident && journalDestination(incident.subject);
+  const errorLabel = browsingGaps
+    ? "Coverage gaps unavailable"
+    : draft !== undefined
+      ? "Node filter"
+      : "Journal unavailable";
   const cards = list?.incidents ?? [];
   const gaps = coverage.list?.gaps ?? [];
   const actions: readonly WatchAction[] =
@@ -117,11 +122,7 @@ export function JournalView({
       ? [`Node filter: ${terminalText(draft)}_  (empty = all)`]
       : []),
     ...(destination ? [destination] : []),
-    ...(error
-      ? [
-          `${browsingGaps ? "Coverage gaps unavailable" : "Journal"}: ${terminalText(error)}`,
-        ]
-      : []),
+    ...(error ? [`${errorLabel}: ${terminalText(error)}`] : []),
     ...(readError ? [terminalText(readError)] : []),
     ...(loading ? ["Loading…"] : []),
   ];
@@ -258,7 +259,7 @@ export function JournalView({
         const unread = card.unread ? "*" : " ";
         return `${cursor} ${unread} #${card.id}  ${journalState(card.state)}  ${journalSubject(card.subject)}  ${journalEventText(card.lastEvent, card.subject)}`;
       });
-    } else if (list && !loading) {
+    } else if (list && !loading && !error) {
       content = ["No incidents recorded in this period."];
     }
   }

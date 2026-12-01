@@ -43,6 +43,12 @@ interface WatchProps {
 }
 
 const TROUBLE = ["critical", "stale", "warn", "unknown"] as const;
+const OUTAGE_TITLE = {
+  unreachable: "Collector unreachable",
+  incompatible: "Collector API incompatible",
+  unreadable: "Collector API response unreadable",
+  rejected: "Collector API request rejected",
+} as const;
 
 export function Watch(props: WatchProps): ReactElement {
   return props.journal === undefined ? (
@@ -77,7 +83,8 @@ function TabbedWatch(
     ? undefined
     : snapshot.loading
       ? "Loading unread incidents…"
-      : snapshot.error && `Journal: ${terminalText(snapshot.error)}`;
+      : snapshot.error &&
+        `Journal unavailable: ${terminalText(snapshot.error)}`;
   return (
     <Box
       flexDirection="column"
@@ -228,22 +235,19 @@ function NodesWatch(
     useSyncExternalStore(store.subscribe, store.read);
   const [, redraw] = useReducer((count: number) => count + 1, 0);
 
-  const versionWarning = collectorVersionWarning(
-    { remote: props.remote, apiUrl },
-    state.version,
-  );
+  const versionWarning = outage
+    ? undefined
+    : collectorVersionWarning({ remote: props.remote, apiUrl }, state.version);
   const heights = nodeHeights(state, columns);
   const total = heights.length;
+  const banner = outage
+    ? `${OUTAGE_TITLE[outage.kind]} · showing last snapshot from ${clock(updatedMs)}`
+    : undefined;
+  const address = `collector at ${terminalText(apiUrl)}`;
   const tail =
     (outage
-      ? `collector at ${apiUrl} ` +
-        (outage.isUnreadable
-          ? "answers in a form this ephor cannot read"
-          : "unreachable") +
-        " since " +
-        `${clock(outage.sinceMs)}, last update ${clock(updatedMs)}: ` +
-        outage.message
-      : `collector at ${apiUrl} · updated ${clock(updatedMs)}`) +
+      ? `${address} · polls failing since ${clock(outage.sinceMs)}\n${outage.message.split("\n").map(terminalText).join("\n")}`
+      : `${address} · updated ${clock(updatedMs)}`) +
     (props.notifyOn === "critical"
       ? " · notify: critical and stale only"
       : "") +
@@ -257,16 +261,19 @@ function NodesWatch(
   // wide as the last. A frame as tall as the window makes ink wipe the
   // whole screen on every update (ink.js, `isFullscreen`): one line less.
   const footerHeight = wrappedHeight(
-    footerText(total, total, total, state, tail),
+    footerText(total, total, state, outage === undefined, tail),
     columns,
   );
+  const bannerHeight =
+    banner === undefined ? 0 : wrappedHeight(banner, columns);
   const actions: WatchAction[] =
     props.focused === false ? [] : [...(props.tabActions ?? []), ["q", "quit"]];
   let actionLines = watchActionLines(actions, columns);
   const fleet = {
     names: heights.map((each) => each.nodeName),
     heights: heights.map((each) => each.height),
-    budget: props.rows - 1 - 1 - footerHeight - 1 - actionLines.length,
+    budget:
+      props.rows - 1 - 1 - bannerHeight - footerHeight - 1 - actionLines.length,
   };
   if (
     actions.length &&
@@ -307,21 +314,38 @@ function NodesWatch(
   // Wrapped by ink, so its height is known and the frame is erased whole.
   return (
     <Box flexDirection="column">
+      {banner !== undefined && (
+        <Text {...(props.colour ? { color: "yellow", bold: true } : {})}>
+          {banner}
+        </Text>
+      )}
       {/* Cut at the budget: a node taller than the window is drawn alone,
           and the frame must still stay below the window's height. */}
-      <Box
-        height={1 + Math.min(drawnHeight, Math.max(0, fleet.budget))}
-        overflowY="hidden"
-      >
-        <StatusTable
-          state={state}
-          colour={props.colour}
-          visible={{ first, count }}
-        />
-      </Box>
+      {total === 0 ? (
+        <Text wrap="truncate">
+          {outage ? "No nodes in last snapshot" : "No nodes enabled"}
+        </Text>
+      ) : (
+        <Box
+          height={1 + Math.min(drawnHeight, Math.max(0, fleet.budget))}
+          overflowY="hidden"
+        >
+          <StatusTable
+            state={state}
+            colour={props.colour}
+            visible={{ first, count }}
+          />
+        </Box>
+      )}
       <Box marginTop={1} flexDirection="column">
         <Text dimColor={props.colour}>
-          {footerText(first + 1, first + count, total, state, tail)}
+          {footerText(
+            first + 1,
+            first + count,
+            state,
+            outage === undefined,
+            tail,
+          )}
         </Text>
         <WatchActions lines={actionLines} colour={props.colour} />
       </Box>
@@ -334,11 +358,16 @@ function NodesWatch(
 function footerText(
   from: number,
   to: number,
-  total: number,
   state: StateResponse,
+  hasCurrentState: boolean,
   tail: string,
 ): string {
-  const range = total === 0 ? "no nodes" : `nodes ${from}–${to} of ${total}`;
+  const total = state.nodes.length;
+  if (total === 0)
+    return hasCurrentState ? tail : `current node state unknown · ${tail}`;
+  const range = `nodes ${from}–${to} of ${total}`;
+  if (!hasCurrentState)
+    return `${range} · current node state unknown · ${tail}`;
   const counts = TROUBLE.map((status) => ({
     status,
     count: state.nodes.filter((node) => node.status === status).length,

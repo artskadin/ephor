@@ -5,6 +5,12 @@ The journal shows one row per episode. `*` means the incident has unread
 events; `>` is the current selection. An empty list says no incidents
 were recorded in the selected period, not that all services worked.
 
+Nodes labels the last snapshot above the table if the collector stops
+answering or returns an unusable answer. The current node state is then
+unknown; the snapshot stays visible until a successful poll replaces it.
+`No nodes enabled` describes a successful answer with an empty inventory.
+A Journal error is reported separately from the Nodes state.
+
 | Key | Journal list |
 | --- | --- |
 | `↑` / `↓` or `k` / `j` | Select a card. Moving past the loaded cards fetches an older page. |

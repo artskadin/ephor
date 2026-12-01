@@ -22,9 +22,15 @@ export interface WatchSource {
 interface Outage {
   sinceMs: number;
   message: string;
-  /** It answered, in a form this ephor cannot read: not unreachable. */
-  isUnreadable: boolean;
+  kind: "unreachable" | "incompatible" | "unreadable" | "rejected";
 }
+
+const OUTAGE_NOTICE = {
+  unreachable: "ephor: collector unreachable",
+  incompatible: "ephor: collector needs an update",
+  unreadable: "ephor: collector response unreadable",
+  rejected: "ephor: collector API request rejected",
+} as const;
 
 interface WatchSnapshot {
   state: StateResponse;
@@ -110,29 +116,29 @@ export class WatchStore {
       if (outage !== undefined) {
         messages.unshift({
           title: "ephor: collector back",
-          body: `${source.apiUrl} answers again, silent since ${clock(outage.sinceMs)}`,
+          body: `${source.apiUrl} answers again, no usable state since ${clock(outage.sinceMs)}`,
         });
       }
       void this.announce(messages);
     } catch (error) {
       if (this.stopped) return;
 
-      // Dated from the first failure; later ones change nothing. Without
-      // answers no node can turn stale here, so the loss is its own news.
-      if (this.snapshot.outage === undefined) {
-        const message = error instanceof Error ? error.message : String(error);
-        const isUnreadable =
-          error instanceof ApiError && error.failure === "incompatible";
+      // The first failure dates the interruption. The diagnostic can change
+      // if, for example, a rebooted collector rejects the client's token.
+      const previous = this.snapshot.outage;
+      const kind = outageKind(error);
+      const message = error instanceof Error ? error.message : String(error);
+      if (previous?.kind !== kind || previous.message !== message) {
         this.publish({
           ...this.snapshot,
-          outage: { sinceMs: now(), message, isUnreadable },
+          outage: { sinceMs: previous?.sinceMs ?? now(), message, kind },
         });
+      }
+      if (previous === undefined) {
         void this.announce([
           {
-            title: isUnreadable
-              ? "ephor: collector needs an update"
-              : "ephor: collector unreachable",
-            body: firstLine(message),
+            title: OUTAGE_NOTICE[kind],
+            body: firstLine(error),
           },
         ]);
       }
@@ -169,6 +175,21 @@ export class WatchStore {
   private publish(snapshot: WatchSnapshot): void {
     this.snapshot = snapshot;
     for (const listener of this.listeners) listener();
+  }
+}
+
+function outageKind(error: unknown): Outage["kind"] {
+  if (!(error instanceof ApiError)) return "unreachable";
+  switch (error.failure) {
+    case "incompatible":
+      return "incompatible";
+    case "bad-answer":
+      return "unreadable";
+    case "unauthorized":
+    case "rejected":
+      return "rejected";
+    default:
+      return "unreachable";
   }
 }
 

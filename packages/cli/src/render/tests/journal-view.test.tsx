@@ -695,8 +695,12 @@ describe("watch Journal tab", () => {
       () =>
         terminal.lastFrame()?.includes("the collector answered 404") ?? false,
     );
+    expect(terminal.lastFrame()).toContain("Journal unavailable:");
+    expect(terminal.lastFrame()).not.toContain("No incidents recorded");
     terminal.stdin.write("\t");
     await until(() => terminal.lastFrame()?.includes("[Nodes]") ?? false);
     expect(terminal.lastFrame()).toContain("gateway");
+    expect(terminal.lastFrame()).toContain("all ok");
+    expect(terminal.lastFrame()).not.toContain("Collector unreachable");
   });
 });

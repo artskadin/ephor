@@ -298,6 +298,24 @@ describe("ApiClient.state", () => {
     }
   });
 
+  it("rejects a status unknown to the client even when other nodes are valid", async () => {
+    const state = stateOf({ name: "achilles", status: "ok" });
+    const url = await serverAnswering(
+      200,
+      JSON.stringify({
+        ...state,
+        nodes: [
+          ...state.nodes,
+          { ...state.nodes[0], name: "helsinki", status: "degraded" },
+        ],
+      }),
+    );
+    const failure = await failureOf(
+      new ApiClient({ apiUrl: url, token: TOKEN }),
+    );
+    expect(failure.failure).toBe("bad-answer");
+  });
+
   // Before 2026-10-13 a serve named its nodes `node`; read as is, the
   // table would draw rows with no name.
   it("says to update an older serve when it names nodes the old way", async () => {

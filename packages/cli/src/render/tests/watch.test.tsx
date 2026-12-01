@@ -1,6 +1,7 @@
 import type { StateResponse } from "@ephorate/core";
 import { cleanup, render } from "ink-testing-library";
 import { afterEach, describe, expect, it } from "vitest";
+import { ApiError } from "../../api-client";
 import { Scroll } from "../scroll";
 import { Watch } from "../watch";
 import { type WatchSource, WatchStore } from "../watch-store";
@@ -123,20 +124,73 @@ describe("Watch", () => {
     expect(lastFrame()).toContain("achilles is warn");
   });
 
-  it("says since when the collector is unreachable, a blank line below the table", async () => {
+  it("labels the last healthy snapshot until the collector supplies new state", async () => {
+    const next = Promise.withResolvers<StateResponse>();
+    let isFirstPoll = true;
+    const { lastFrame } = watching({
+      apiUrl: "http://127.0.0.1:31556",
+      async state() {
+        if (isFirstPoll) {
+          isFirstPoll = false;
+          throw new ApiError("refused", "cannot reach the collector");
+        }
+        return next.promise;
+      },
+    });
+    await until(() => lastFrame()?.includes("Collector unreachable") ?? false);
+
+    expect(lastFrame()).toMatch(
+      /^Collector unreachable · showing last snapshot from \d\d:\d\d:\d\d\nNODE/,
+    );
+    expect(lastFrame()).toContain("achilles");
+    expect(lastFrame()).toContain("current node state unknown");
+    expect(lastFrame()?.replace(/\s+/g, " ")).toContain("polls failing since");
+    expect(lastFrame()).toContain("cannot reach the collector");
+    expect(lastFrame()).not.toContain("all ok");
+    expect(lastFrame()).toContain("[q] quit");
+
+    next.resolve(stateOf("warn"));
+    await until(() => lastFrame()?.includes("! achilles") ?? false);
+    expect(lastFrame()).toContain("achilles is warn");
+    expect(lastFrame()).toContain("1 warn");
+    expect(lastFrame()).not.toContain("last snapshot");
+    expect(lastFrame()).not.toContain("current node state unknown");
+  });
+
+  it.each([
+    ["incompatible", "Collector API incompatible"],
+    ["bad-answer", "Collector API response unreadable"],
+    ["unauthorized", "Collector API request rejected"],
+  ] as const)(
+    "labels an API failure (%s) separately from a lost connection",
+    async (failure, title) => {
+      const { lastFrame } = watching(
+        sourceOf(
+          new ApiError(
+            failure,
+            "Collector answered but cannot supply state\n  Check client and server settings",
+          ),
+        ),
+      );
+      await until(() => lastFrame()?.startsWith(title) ?? false);
+      expect(lastFrame()).toContain("showing last snapshot from");
+      expect(lastFrame()).toContain("Check client and server settings");
+      expect(lastFrame()).not.toContain("unreachable");
+      expect(lastFrame()).not.toContain("all ok");
+    },
+  );
+
+  it("does not report all ok when the collector has no enabled nodes", () => {
+    const empty = { now: NOW_MS / 1000, nodes: [] };
     const { lastFrame } = watching(
-      sourceOf(stateOf("warn"), new Error("cannot reach the collector")),
+      sourceOf(empty),
+      undefined,
+      undefined,
+      empty,
     );
-
-    await until(() => lastFrame()?.includes("unreachable") ?? false);
-
-    expect(lastFrame()).toContain("! achilles");
-    expect(lastFrame()).toMatch(/achilles is warn\n\nnodes 1–1 of 1/);
-    // ink wraps the footer at the window's width: joined back for the match.
-    const footer = lastFrame()?.split("\n\n")[1]?.replace(/\s+/g, " ");
-    expect(footer).toMatch(
-      /^nodes 1–1 of 1 · 1 warn · collector at http:\/\/127\.0\.0\.1:31556 unreachable since \d\d:\d\d:\d\d, last update \d\d:\d\d:\d\d: cannot reach the collector \[q\] quit$/,
-    );
+    expect(lastFrame()).toContain("No nodes enabled");
+    expect(lastFrame()).not.toContain("all ok");
+    expect(lastFrame()).toContain("[q] quit");
   });
 
   it.each([

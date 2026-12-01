@@ -13,6 +13,7 @@ import {
   type IncidentListResponse,
   type IncidentReadState,
   type IncidentUnreadResponse,
+  isMetricStatus,
   type RemovedAcknowledgementResponse,
   type StateResponse,
 } from "@ephorate/core";
@@ -355,13 +356,19 @@ export function namesNodesTheOldWay(answer: unknown): boolean {
   );
 }
 
-/** Enough to tell another program on the port from a collector; no schema. */
+/** Check the state envelope and the statuses used in fleet summaries. */
 function isStateResponse(value: unknown): value is StateResponse {
+  const candidate = value as { now?: unknown; nodes?: unknown } | null;
   return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { now?: unknown }).now === "number" &&
-    Array.isArray((value as { nodes?: unknown }).nodes)
+    typeof candidate?.now === "number" &&
+    Array.isArray(candidate.nodes) &&
+    candidate.nodes.every(
+      (node: unknown) =>
+        typeof node === "object" &&
+        node !== null &&
+        "status" in node &&
+        isMetricStatus(node.status),
+    )
   );
 }
 
