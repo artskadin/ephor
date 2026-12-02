@@ -69,10 +69,11 @@ export function JournalTimelineChart({
   const end = utc(data.to);
   const { labels, ticks } = axis(data, period);
   const labelledTicks = new Set(labels.map(({ tick }) => tick));
-  const mark = ({ symbol, role }: Mark) => (
-    <Text key={symbol} {...terminalStyle(role, colour, palette)}>
-      {symbol}
-    </Text>
+  const legendEntry = ({ symbol, role }: Mark, caption: string) => (
+    <>
+      <Text {...terminalStyle(role, colour, palette)}>{symbol}</Text>
+      <Text {...muted}> {caption}</Text>
+    </>
   );
   return (
     <Box flexDirection="column" marginBottom={1}>
@@ -80,7 +81,7 @@ export function JournalTimelineChart({
         {label("Timeline")}
         {`${start.date} ${start.clock} → ${end.date} ${end.clock} UTC · ${formatDuration(TIMELINE_BUCKET_SECONDS[period])} per symbol`}
       </Text>
-      <Text {...muted} wrap="truncate">
+      <Text wrap="truncate">
         {labels.map(({ tick, padding, text: stamp }) => (
           <Text key={tick}>
             {" ".repeat(padding)}
@@ -88,10 +89,12 @@ export function JournalTimelineChart({
           </Text>
         ))}
       </Text>
-      <Text {...muted} wrap="truncate">
-        {label(
-          `${formatDuration(TIMELINE_BUCKET_SECONDS[period] * SYMBOLS_PER_TICK)} ticks`,
-        )}
+      <Text wrap="truncate">
+        <Text {...muted}>
+          {label(
+            `${formatDuration(TIMELINE_BUCKET_SECONDS[period] * SYMBOLS_PER_TICK)} ticks`,
+          )}
+        </Text>
         {ticks.map((symbol, tick) => (
           <Text key={tick} {...(labelledTicks.has(tick) ? accent : muted)}>
             {symbol}
@@ -126,20 +129,23 @@ export function JournalTimelineChart({
           );
         })}
       </Text>
-      <Text {...muted} wrap="truncate">
-        {mark(INCIDENTS.none)} no recorded breach {mark(INCIDENTS.warn)} warning{" "}
-        {mark(INCIDENTS.critical)} critical
+      <Text wrap="truncate">
+        {legendEntry(INCIDENTS.none, "no recorded breach")}{" "}
+        {legendEntry(INCIDENTS.warn, "warning")}{" "}
+        {legendEntry(INCIDENTS.critical, "critical")}
       </Text>
-      <Text {...muted} wrap="truncate">
-        {mark(OBSERVATIONS.full)} full {mark(OBSERVATIONS.partial)} partial{" "}
-        {mark(OBSERVATIONS.gap)} gap {mark(MIXED_GAP)} mixed with gap{" "}
-        {mark(OBSERVATIONS.unknown)} unknown {mark(OBSERVATIONS.not_monitored)}{" "}
-        not monitored
+      <Text wrap="truncate">
+        {legendEntry(OBSERVATIONS.full, "full")}{" "}
+        {legendEntry(OBSERVATIONS.partial, "partial")}{" "}
+        {legendEntry(OBSERVATIONS.gap, "gap")}{" "}
+        {legendEntry(MIXED_GAP, "mixed with gap")}{" "}
+        {legendEntry(OBSERVATIONS.unknown, "unknown")}{" "}
+        {legendEntry(OBSERVATIONS.not_monitored, "not monitored")}
         {showHelp && (
           <>
             {"  "}
             <Text {...accent}>[h]</Text>
-            {" help"}
+            <Text {...muted}> help</Text>
           </>
         )}
       </Text>

@@ -1,5 +1,8 @@
+import { TIMELINE_BUCKET_SECONDS } from "@ephorate/core";
 import { cleanup, render } from "ink-testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { journalTimelineOf } from "../../tests/journal-data";
+import { JournalTimelineChart } from "../journal-timeline";
 import { Scroll } from "../scroll";
 import { terminalStyle } from "../terminal-style";
 import { Watch } from "../watch";
@@ -62,4 +65,42 @@ describe("watch themes", () => {
       `\u001b[48;2;244;242;235m${" ".repeat(100)}\u001b[49m`,
     );
   });
+
+  it.each([
+    ["24h", 48, "08:07", "1h"],
+    ["7d", 56, "01-08", "6h"],
+    ["30d", 60, "12-16", "1d"],
+  ] as const)(
+    "keeps the first %s label and help key out of ANSI dimming",
+    (period, count, firstLabel, tickInterval) => {
+      const to = Date.UTC(2027, 0, 15, 8, 7, 1) / 1000;
+      const data = journalTimelineOf({
+        from: to - TIMELINE_BUCKET_SECONDS[period] * count,
+        to,
+        period,
+      });
+      const terminal = render(
+        <JournalTimelineChart
+          data={data}
+          period={period}
+          showHelp
+          colour
+          palette={watchPalette("terminal", true)}
+        />,
+      );
+      const [, labels, ticks] = terminal.lastFrame()?.split("\n") ?? [];
+      const action = "\u001b[1m\u001b[36m";
+      const dim = "\u001b[2m";
+      const normalIntensity = "\u001b[22m";
+      expect(
+        labels?.startsWith(`${" ".repeat(11)}${action}${firstLabel}`),
+      ).toBe(true);
+      expect(ticks).toContain(
+        `${dim}${`${tickInterval} ticks`.padEnd(13)}${normalIntensity}${action}├`,
+      );
+      expect(terminal.lastFrame()).toContain(
+        `not monitored${normalIntensity}  ${action}[h]\u001b[39m${normalIntensity}${dim} help`,
+      );
+    },
+  );
 });
