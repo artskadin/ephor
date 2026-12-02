@@ -16,8 +16,11 @@ import {
   isMetricStatus,
   type JournalPage,
   type JournalQuery,
+  type JournalTimeline,
+  type JournalTimelineQuery,
   type RemovedAcknowledgementResponse,
   type StateResponse,
+  TIMELINE_BUCKET_SECONDS,
 } from "@ephorate/core";
 import { incompatibleCollectorText, versionIn } from "./remote-version";
 
@@ -113,6 +116,31 @@ export class ApiClient {
       throw this.badAnswer(route, "is not a journal page");
     }
     return parsed.data as JournalPage;
+  }
+
+  async journalTimeline(query: JournalTimelineQuery): Promise<JournalTimeline> {
+    const { JournalTimelineSchema } = await import("./journal-response");
+    const route = "/api/journal/timeline";
+    const answer = await this.request("GET", withQuery(route, query));
+    const parsed = JournalTimelineSchema.safeParse(answer);
+    const { from, to, period } = query;
+    const width = TIMELINE_BUCKET_SECONDS[period];
+    if (
+      !parsed.success ||
+      parsed.data.from !== from ||
+      parsed.data.to !== to ||
+      parsed.data.buckets.length !== Math.ceil((to - from) / width) ||
+      parsed.data.buckets.some(
+        (bucket, index) =>
+          bucket.from !== from + index * width ||
+          bucket.to !== Math.min(to, bucket.from + width) ||
+          bucket.fullSlots > bucket.measuredSlots ||
+          bucket.measuredSlots > bucket.expectedSlots,
+      )
+    ) {
+      throw this.badAnswer(route, "is not a timeline for the journal window");
+    }
+    return parsed.data;
   }
 
   async coverageGaps(

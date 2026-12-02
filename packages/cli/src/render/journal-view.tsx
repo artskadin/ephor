@@ -2,7 +2,7 @@ import type { IncidentEvent } from "@ephorate/core";
 import { Box, Text, useInput } from "ink";
 import { type ReactElement, useEffect } from "react";
 import wrapAnsi from "wrap-ansi";
-import { addressLineIndex, type JournalStore } from "./journal-store";
+import type { JournalStore } from "./journal-store";
 import { JournalTable } from "./journal-table";
 import {
   coverageGapWindow,
@@ -12,7 +12,14 @@ import {
   journalSubject,
   journalTime,
   terminalText,
+  textLineIndex,
+  textLineStarts,
 } from "./journal-text";
+import {
+  JournalTimelineChart,
+  TIMELINE_MIN_COLUMNS,
+  TIMELINE_ROWS,
+} from "./journal-timeline";
 import { terminalStyle } from "./terminal-style";
 import {
   type WatchAction,
@@ -47,7 +54,10 @@ export function JournalView({
   focused,
   onQuit,
 }: JournalProps): ReactElement {
-  const { period, nodeContains, list, gapsOnly } = snapshot;
+  const { period, nodeContains, list, gapsOnly, timelineEnabled } = snapshot;
+  const shownPeriod = list?.scope.period ?? period.label;
+  const shownNode = list ? list.scope.nodeContains : nodeContains;
+  const shownGapsOnly = list?.gapsOnly ?? gapsOnly;
   const textStyle = terminalStyle(undefined, colour, palette);
   const filterStyle = terminalStyle("action", colour, palette);
   const detail = pane === "detail" ? snapshot.detail : undefined;
@@ -67,10 +77,17 @@ export function JournalView({
     `Gap #${gap.id} · Collector / observations`
   ) : (
     <>
-      Node: <Text {...filterStyle}>{nodeContains ?? "all"}</Text>
+      Node: <Text {...filterStyle}>{shownNode ?? "all"}</Text>
       {" · Period: "}
-      <Text {...filterStyle}>{period.label}</Text>
-      {gapsOnly ? " · Gaps only · UTC" : " · UTC"}
+      <Text {...filterStyle}>{shownPeriod}</Text>
+      {shownGapsOnly ? " · Gaps only" : ""}
+      {loading &&
+      list &&
+      (shownPeriod !== period.label ||
+        shownNode !== nodeContains ||
+        shownGapsOnly !== gapsOnly)
+        ? " · updating"
+        : ""}
     </>
   );
   const destination = incident && journalDestination(incident.subject);
@@ -144,12 +161,7 @@ export function JournalView({
     );
   const addressLines = destination ? wrapped(destination, width) : [];
   // Keep the address position in the text, not in rows that change on resize.
-  let length = 0;
-  const addressLineStarts = addressLines.map((line) => {
-    const start = length;
-    length += line.length;
-    return start;
-  });
+  const addressLineStarts = textLineStarts(addressLines);
   const availableBody = available - top.length - help.length;
   const firstEvent = detail?.data?.events[detail.offset];
   const eventRows =
@@ -163,7 +175,7 @@ export function JournalView({
   const showAddress =
     addressInBody && detail?.offset === 0 && detail.addressOffset !== null;
   const addressOffset = Math.min(
-    addressLineIndex(addressLineStarts, detail?.addressOffset),
+    textLineIndex(addressLineStarts, detail?.addressOffset),
     Math.max(0, addressLines.length - bodyRows),
   );
   const timeline =
@@ -184,6 +196,27 @@ export function JournalView({
       ? 1
       : 0;
   const budget = detail ? bodyRows : bodyRows - actionsMargin;
+  const timelineRoom =
+    width >= TIMELINE_MIN_COLUMNS && budget >= TIMELINE_ROWS + 3;
+  useEffect(() => {
+    if (pane === "list" && focused) journal.setTimelineEnabled(timelineRoom);
+  }, [journal, pane, focused, timelineRoom]);
+  const chart = list?.timeline;
+  const showChart =
+    pane === "list" &&
+    draft === undefined &&
+    list !== undefined &&
+    timelineEnabled &&
+    timelineRoom;
+  const timelineData =
+    showChart && chart && "data" in chart ? chart.data : undefined;
+  const canOpenTimelineHelp = timelineData !== undefined && !snapshot.loading;
+  const chartRows = showChart
+    ? chart && "error" in chart
+      ? 1
+      : TIMELINE_ROWS
+    : 0;
+  const tableBudget = budget - chartRows;
   // Depend on the complete event IDs, not on a fetched page or a snapshot object.
   const visible = timeline?.ids.join(",") ?? "";
   const incidentId = incident?.id;
@@ -230,6 +263,7 @@ export function JournalView({
       else if (gap) return;
       else if (detail && key.leftArrow) journal.nextIncident(-1);
       else if (detail && key.rightArrow) journal.nextIncident(1);
+      else if (canOpenTimelineHelp && input === "h") journal.openTimelineHelp();
       else if (!detail && input === "g") journal.filterGaps();
       else if (!detail && key.return) journal.openSelected();
       else if (!detail && input === "n") journal.beginFilter();
@@ -239,7 +273,7 @@ export function JournalView({
         if (move !== undefined)
           journal.move(
             move,
-            timeline?.ids.length || Math.max(1, budget - 1),
+            timeline?.ids.length || Math.max(1, tableBudget - 1),
             addressInBody && bodyRows > 0
               ? { lineStarts: addressLineStarts, pageSize: bodyRows }
               : undefined,
@@ -254,7 +288,7 @@ export function JournalView({
     !gap &&
     draft === undefined &&
     list &&
-    budget > 0 &&
+    tableBudget > 0 &&
     entries.length > 0;
   let content: string[] = [];
   if (draft === undefined && budget > 0) {
@@ -282,9 +316,30 @@ export function JournalView({
     <Box flexDirection="column">
       {top.map((text, index) => (
         <Text key={`top-${index}`} {...textStyle} wrap="truncate">
+          {index === 0 && pane === "list" && timelineData === undefined
+            ? "UTC · "
+            : ""}
           {text}
         </Text>
       ))}
+      {showChart &&
+        (timelineData ? (
+          <JournalTimelineChart
+            data={timelineData}
+            period={shownPeriod}
+            showHelp={canOpenTimelineHelp}
+            colour={colour}
+            palette={palette}
+          />
+        ) : (
+          <Box height={chartRows}>
+            <Text {...textStyle} wrap="truncate">
+              {chart && "error" in chart
+                ? `Timeline unavailable: ${terminalText(chart.error)}`
+                : "Loading timeline…"}
+            </Text>
+          </Box>
+        ))}
       {content.length > 0 && (
         <Box flexDirection="column" marginTop={contentMargin}>
           {content.map((text, index) => (
@@ -301,7 +356,7 @@ export function JournalView({
           from={list.from}
           to={list.to}
           columns={width}
-          rows={budget}
+          rows={tableBudget}
           colour={colour}
           palette={palette}
         />

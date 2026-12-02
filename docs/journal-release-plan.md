@@ -44,7 +44,7 @@ the current card state, including in an older time window.
    aggregates both tracks over the full window and historical node-name
    filter. Tests distinguish full and partial coverage on SQLite; the
    disk-backed 30-day fixture exercises millions of scheduled slots.
-4. **Next: timeline and integration.** Show `Incidents` and `Observations` above
+4. **Implemented: timeline and integration.** `watch` shows `Incidents` and `Observations` above
    the table on the same UTC axis, with distinct plain-mode symbols and a
    short legend. Use 48 × 30 min for 24h, 56 × 3h for 7d, and 60 × 12h
    for 30d. Label actual UTC hours/dates, including date changes. Reuse
@@ -56,7 +56,7 @@ the current card state, including in an older time window.
    navigation. The graph takes no focus and never marks events read.
    If the graph API is absent or fails, explain that and keep Journal
    usable.
-5. **Release acceptance.** Update the user and API docs. Exercise the
+5. **Next: release acceptance.** Update the user and API docs. Exercise the
    bundled CLI backed by real collector storage/API with synthetic
    observations: 79/80/100 columns, dark/light/ANSI/plain, empty, one
    node and a mixed fleet. Exercise filters, older pages, scrolling,

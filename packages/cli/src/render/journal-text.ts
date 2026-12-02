@@ -175,6 +175,25 @@ export function terminalText(text: string): string {
   return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
 }
 
+export function textLineStarts(lines: readonly string[]): number[] {
+  let length = 0;
+  return lines.map((line) => {
+    const start = length;
+    length += line.length;
+    return start;
+  });
+}
+
+export function textLineIndex(
+  lineStarts: readonly number[],
+  offset: number | null | undefined,
+): number {
+  return Math.max(
+    0,
+    lineStarts.findLastIndex((start) => start <= (offset ?? 0)),
+  );
+}
+
 function countriesText(countries: readonly CountryEvidence[]): string {
   return countries
     .map(({ country, selected, reported, passed, role }) => {

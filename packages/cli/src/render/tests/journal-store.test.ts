@@ -1,4 +1,8 @@
-import type { IncidentReadState, JournalPage } from "@ephorate/core";
+import type {
+  IncidentReadState,
+  JournalPage,
+  JournalTimeline,
+} from "@ephorate/core";
 import { describe, expect, it, vi } from "vitest";
 import {
   gapEntry,
@@ -9,6 +13,7 @@ import {
   journalEvent,
   journalGap,
   journalPage,
+  journalTimelineOf,
 } from "../../tests/journal-data";
 import { type JournalSource, JournalStore } from "../journal-store";
 
@@ -45,6 +50,299 @@ function fixture(
 }
 
 describe("JournalStore", () => {
+  it.each(["period change", "poll"] as const)(
+    "publishes the new table and timeline together after a %s",
+    async (action) => {
+      let now = JOURNAL_NOW;
+      const delayed = Promise.withResolvers<JournalTimeline>();
+      const chart = vi
+        .fn<NonNullable<JournalSource["journalTimeline"]>>()
+        .mockImplementationOnce(async (query) => journalTimelineOf(query))
+        .mockReturnValueOnce(delayed.promise);
+      const { journal } = fixture({ journalTimeline: chart }, () => now);
+      journal.setTimelineEnabled(true);
+      journal.toggle();
+      await turn();
+      const previous = journal.read().list;
+      expect(previous?.timeline).toHaveProperty("data");
+      now += 60;
+      if (action === "period change") journal.nextPeriod();
+      else journal.onPoll(1);
+      await turn();
+
+      expect(journal.read().list).toBe(previous);
+      const query = chart.mock.lastCall?.[0];
+      if (query === undefined) throw new Error("expected a timeline refresh");
+      expect(query.to).toBe(now + 1);
+      expect(query.period).toBe(action === "period change" ? "7d" : "24h");
+      delayed.resolve(journalTimelineOf(query));
+      await turn();
+      expect(journal.read().list).toMatchObject({
+        from: query.from,
+        to: query.to,
+        scope: query,
+        timeline: { data: { from: query.from, to: query.to } },
+      });
+    },
+  );
+
+  it("shows the initial list without waiting for the chart and drops a chart for the previous name filter", async () => {
+    const old = Promise.withResolvers<JournalTimeline>();
+    const chart = vi
+      .fn<NonNullable<JournalSource["journalTimeline"]>>()
+      .mockReturnValueOnce(old.promise)
+      .mockImplementation(async (query) => journalTimelineOf(query));
+    const { journal } = fixture({ journalTimeline: chart });
+    journal.setTimelineEnabled(true);
+    journal.toggle();
+    await turn();
+    const previous = chart.mock.calls[0]?.[0];
+    if (previous === undefined)
+      throw new Error("expected the first timeline request");
+    expect(journal.read().loading).toBe(false);
+    expect(journal.read().list?.entries).toHaveLength(1);
+    expect(journal.read().list?.timeline).toBeUndefined();
+
+    journal.beginFilter();
+    journal.editFilter("slo");
+    journal.applyFilter();
+    await turn();
+    const current = journal.read().list;
+    expect(current).toMatchObject({
+      scope: { nodeContains: "slo" },
+      timeline: { data: journalTimelineOf(previous) },
+    });
+    old.resolve(journalTimelineOf(previous, [{ incident: "critical" }]));
+    await turn();
+    expect(journal.read().list).toBe(current);
+  });
+
+  it("does not paint an abandoned chart over a newer request for a restored window", async () => {
+    const old = Promise.withResolvers<JournalTimeline>();
+    const gaps = Promise.withResolvers<JournalTimeline>();
+    const chart = vi
+      .fn<NonNullable<JournalSource["journalTimeline"]>>()
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(gaps.promise)
+      .mockImplementation(async (query) =>
+        journalTimelineOf(query, [{ incident: "warn" }]),
+      );
+    const { journal } = fixture({ journalTimeline: chart });
+    journal.setTimelineEnabled(true);
+    journal.toggle();
+    await turn();
+    const original = journal.read().list?.scope;
+    if (original === undefined) throw new Error("expected the mixed window");
+    journal.filterGaps();
+    await turn();
+    journal.back();
+    await turn();
+    const restored = journal.read().list;
+    expect(restored?.scope).toBe(original);
+    expect(restored?.timeline).toMatchObject({
+      data: journalTimelineOf(original, [{ incident: "warn" }]),
+    });
+    old.resolve(journalTimelineOf(original, [{ incident: "critical" }]));
+    gaps.resolve(journalTimelineOf(original));
+    await turn();
+    expect(journal.read().list).toBe(restored);
+  });
+
+  it("keeps the existing graph while applying the gaps-only row filter", async () => {
+    const gaps = Promise.withResolvers<JournalPage>();
+    const request = vi
+      .fn<JournalSource["journal"]>()
+      .mockResolvedValueOnce(
+        journalPage({}, [
+          incidentEntry(journalCard(9)),
+          gapEntry(journalGap(8)),
+        ]),
+      )
+      .mockReturnValueOnce(gaps.promise);
+    const chart = vi.fn<NonNullable<JournalSource["journalTimeline"]>>(
+      async (query) => journalTimelineOf(query),
+    );
+    const { journal } = fixture({ journal: request, journalTimeline: chart });
+    journal.setTimelineEnabled(true);
+    journal.toggle();
+    await turn();
+    const previous = journal.read().list;
+    expect(previous?.timeline).toHaveProperty("data");
+    journal.filterGaps();
+    await turn();
+    expect(journal.read().list).toBe(previous);
+    gaps.resolve(journalPage({}, [gapEntry(journalGap(8))]));
+    await turn();
+    expect(journal.read().list?.gapsOnly).toBe(true);
+    expect(journal.read().list?.timeline).toBe(previous?.timeline);
+    expect(chart).toHaveBeenCalledTimes(1);
+    journal.back();
+    expect(journal.read().list?.gapsOnly).toBe(false);
+    expect(journal.read().list?.timeline).toBe(previous?.timeline);
+  });
+
+  it("does not hold the next table page for a chart after the terminal becomes narrow", async () => {
+    const pending = Promise.withResolvers<JournalTimeline>();
+    const chart = vi
+      .fn<NonNullable<JournalSource["journalTimeline"]>>()
+      .mockImplementationOnce(async (query) => journalTimelineOf(query))
+      .mockReturnValueOnce(pending.promise);
+    const { journal } = fixture({ journalTimeline: chart });
+    journal.setTimelineEnabled(true);
+    journal.toggle();
+    await turn();
+    journal.nextPeriod();
+    await turn();
+    expect(journal.read().list?.scope.period).toBe("24h");
+    journal.setTimelineEnabled(false);
+    await turn();
+    const narrow = journal.read().list;
+    expect(narrow?.scope.period).toBe("7d");
+    expect(narrow?.timeline).toBeUndefined();
+    expect(journal.read().loading).toBe(false);
+    if (narrow === undefined) throw new Error("expected the weekly page");
+    pending.resolve(journalTimelineOf(narrow.scope));
+    await turn();
+    expect(journal.read().list).toBe(narrow);
+  });
+
+  it("keeps the previous chart and rows navigable if the new table query fails", async () => {
+    const request = vi
+      .fn<JournalSource["journal"]>()
+      .mockResolvedValueOnce(
+        journalPage({}, [
+          incidentEntry(journalCard(9)),
+          incidentEntry(journalCard(8)),
+        ]),
+      )
+      .mockRejectedValueOnce(new Error("week unavailable"));
+    const { journal, source } = fixture({
+      journal: request,
+      journalTimeline: async (query) => journalTimelineOf(query),
+    });
+    journal.setTimelineEnabled(true);
+    journal.toggle();
+    await turn();
+    const previous = journal.read().list;
+    journal.nextPeriod();
+    await turn();
+
+    expect(journal.read().period.label).toBe("24h");
+    expect(journal.read().error).toBe("week unavailable");
+    expect(journal.read().list).toBe(previous);
+    journal.move("down", 1);
+    journal.openSelected();
+    await turn();
+    expect(source.incident).toHaveBeenLastCalledWith(8, {
+      afterEventId: undefined,
+    });
+  });
+
+  it("keeps a chart that finishes while fetching an older page", async () => {
+    const chart = Promise.withResolvers<JournalTimeline>();
+    const older = Promise.withResolvers<JournalPage>();
+    const request = vi
+      .fn<JournalSource["journal"]>()
+      .mockResolvedValueOnce(
+        journalPage({}, [incidentEntry(journalCard(9))], "older"),
+      )
+      .mockReturnValueOnce(older.promise);
+    const { journal } = fixture({
+      journal: request,
+      journalTimeline: () => chart.promise,
+    });
+    journal.setTimelineEnabled(true);
+    journal.toggle();
+    await turn();
+    const scope = journal.read().list?.scope;
+    if (scope === undefined) throw new Error("expected the first page");
+    journal.move("down", 1);
+    chart.resolve(journalTimelineOf(scope));
+    await turn();
+    const drawn = journal.read().list?.timeline;
+    expect(drawn).toHaveProperty("data");
+    older.resolve(journalPage(scope, [incidentEntry(journalCard(8))]));
+    await turn();
+    expect(journal.read().list?.timeline).toBe(drawn);
+    expect(journal.read().selectedKey).toBe("incident:8");
+  });
+
+  it("does not starve a slow initial chart by rolling the table on each poll", async () => {
+    let now = JOURNAL_NOW;
+    const pending = Promise.withResolvers<JournalTimeline>();
+    const chart = vi
+      .fn<NonNullable<JournalSource["journalTimeline"]>>()
+      .mockReturnValueOnce(pending.promise)
+      .mockImplementation(async (query) => journalTimelineOf(query));
+    const { journal, source } = fixture({ journalTimeline: chart }, () => now);
+    journal.setTimelineEnabled(true);
+    journal.toggle();
+    await turn();
+    const first = journal.read().list?.scope;
+    if (first === undefined) throw new Error("expected the first page");
+    for (let poll = 1; poll <= 3; poll++) {
+      now += 10;
+      journal.onPoll(poll);
+      await turn();
+    }
+    expect(journal.read().list?.scope).toBe(first);
+    expect(source.journal).toHaveBeenCalledTimes(1);
+    expect(chart).toHaveBeenCalledTimes(1);
+    pending.resolve(journalTimelineOf(first));
+    await turn();
+    expect(journal.read().list?.timeline).toHaveProperty("data");
+    journal.onPoll(4);
+    await turn();
+    expect(journal.read().list).toMatchObject({
+      to: now + 1,
+      timeline: { data: { to: now + 1 } },
+    });
+  });
+
+  it("backfills the pinned window on resize without advancing it or refetching for older pages", async () => {
+    let now = JOURNAL_NOW;
+    const scope = { from: now + 1 - 86_400, to: now + 1 };
+    const request = vi
+      .fn<JournalSource["journal"]>()
+      .mockResolvedValueOnce(
+        journalPage(scope, [incidentEntry(journalCard(9))], "older"),
+      )
+      .mockResolvedValueOnce(
+        journalPage(scope, [gapEntry(journalGap(8))], "oldest"),
+      )
+      .mockResolvedValueOnce(
+        journalPage(scope, [incidentEntry(journalCard(7))]),
+      );
+    const chart = vi.fn<NonNullable<JournalSource["journalTimeline"]>>(
+      async (query) => journalTimelineOf(query),
+    );
+    const { journal } = fixture(
+      { journal: request, journalTimeline: chart },
+      () => now,
+    );
+    journal.toggle();
+    await turn();
+    journal.move("down", 1);
+    await turn();
+    expect(chart).not.toHaveBeenCalled();
+
+    now += 600;
+    journal.setTimelineEnabled(true);
+    await turn();
+    expect(chart).toHaveBeenCalledExactlyOnceWith({
+      ...scope,
+      nodeContains: undefined,
+      period: "24h",
+    });
+    journal.move("down", 1);
+    await turn();
+    journal.onPoll(1);
+    await turn();
+    expect(chart).toHaveBeenCalledTimes(1);
+    expect(journal.read().list?.timeline).toMatchObject({ data: scope });
+    expect(journal.read().selectedKey).toBe("incident:7");
+  });
+
   it("loads lazily and keeps the node search and collector time on poll", async () => {
     const { journal, source } = fixture();
     expect(source.journal).not.toHaveBeenCalled();

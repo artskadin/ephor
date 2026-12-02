@@ -50,6 +50,7 @@ listening ports.
 | `PgUp` / `PgDn` | Move by a screen of rows. |
 | `Enter` | Open the selected incident or gap over the table. |
 | `g` | Filter to collector-wide observation gaps. `Esc` returns to the mixed table. |
+| `h` | Open help from the timeline legend. Scroll it with the arrow or page keys; `Esc` returns to the same row. |
 | `n` | Search recorded node names by any part, ignoring case. This also finds old node names. An empty field selects all nodes. `Enter` applies, `Esc` cancels, `Ctrl-U` clears the field. `Tab` does not switch tabs while editing. |
 | `p` | Cycle the rolling `24h`, `7d`, and `30d` windows. |
 | `r` | Reload the newest journal page with the same filters. Inside an incident card, check for new events. |
@@ -68,6 +69,42 @@ In compact rows `R:` identifies a resumed measurement still reporting
 the displayed result. `Data back` closes a measurement incident;
 `Entry ok` or `Target ok` reflects observed reachability, not VPN
 tunnel health. The card shows the original destination and event text.
+
+## Timeline
+
+The two tracks above the table use its exact UTC bounds and node-name
+filter. `24h` uses 48 half-hour cells, `7d` uses 56 three-hour cells,
+and `30d` uses 60 twelve-hour cells. Opening older pages keeps the
+timeline on the same window. `g` filters table rows; it does not change
+what either track measures.
+
+The timeline heading gives the exact UTC range and duration per symbol. The
+window rolls with the collector clock: if it ends at 08:07, the 24h
+window starts at 08:07 the previous day. The ruler aligns each label
+with a bold `┳` over both tracks between the left and right boundaries.
+The ruler separately labels the spacing of `┬` ticks. There are two
+symbols between ticks in every period: one hour on `24h`, six hours
+on `7d`, and one day on `30d`.
+Short ruler labels omit seconds; a measurement at `18:07:00` belongs
+to the preceding cell if the boundary is `18:07:01`.
+`UPDATED` gives the time of the individual record in minutes; the
+incident card shows seconds. Press **`h`** for the full legend.
+
+| Track | Symbols |
+| --- | --- |
+| Incidents | `─` no recorded breach, `▲` measured warning, `!` measured critical |
+| Observations | `━` full coverage, `▒` partial, `░` gap, `▓` some observations during a cell with a collector gap, `?` unknown, `·` not monitored |
+
+`─` does not mean service was healthy. An open incident does not
+turn every later cell into a measured failure, and a collector gap
+does not identify when an endpoint failed. The symbols also work
+with `--plain`.
+
+The timeline hides below 80 columns or if there is not enough height
+for it and the table. It takes no focus. While a new window or filter
+loads, the previous complete view keeps its original labels. The
+table is usable while the first timeline loads or if the timeline
+API is unavailable.
 
 ## Collector-wide observation gaps
 

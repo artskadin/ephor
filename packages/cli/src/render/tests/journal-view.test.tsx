@@ -1,4 +1,8 @@
-import type { IncidentEvent, JournalPage } from "@ephorate/core";
+import type {
+  IncidentEvent,
+  JournalPage,
+  JournalTimeline,
+} from "@ephorate/core";
 import { cleanup, render } from "ink-testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -10,6 +14,7 @@ import {
   journalEvent,
   journalGap,
   journalPage,
+  journalTimelineOf,
 } from "../../tests/journal-data";
 import { type JournalSource, JournalStore } from "../journal-store";
 import { Scroll } from "../scroll";
@@ -30,6 +35,7 @@ function watching(
     events?: IncidentEvent[];
     afterFrame?: () => Promise<void>;
     page?: JournalSource["journal"];
+    chart?: NonNullable<JournalSource["journalTimeline"]>;
     incident?: JournalSource["incident"];
     markIncidentRead?: JournalSource["markIncidentRead"];
     unreadIncidents?: JournalSource["unreadIncidents"];
@@ -85,7 +91,15 @@ function watching(
       }),
   );
   const journal = new JournalStore(
-    { journal: pages, unreadIncidents, incident, markIncidentRead: mark },
+    {
+      journal: pages,
+      unreadIncidents,
+      incident,
+      markIncidentRead: mark,
+      ...(options.chart === undefined
+        ? {}
+        : { journalTimeline: options.chart }),
+    },
     options.collectorNow ?? (() => JOURNAL_NOW),
   );
   const state = {
@@ -153,6 +167,299 @@ async function until(condition: () => boolean): Promise<void> {
 }
 
 describe("watch Journal tab", () => {
+  it("fits all 60 plain cells at 80 columns, but hides the chart at 79 or in a short window", async () => {
+    const chart = vi.fn<NonNullable<JournalSource["journalTimeline"]>>(
+      async (query) =>
+        journalTimelineOf(query, [
+          {
+            incident: "critical",
+            observations: "partial",
+            collectorGap: true,
+            expectedSlots: 2,
+            measuredSlots: 1,
+            fullSlots: 1,
+          },
+          {
+            incident: "warn",
+            observations: "full",
+            expectedSlots: 1,
+            measuredSlots: 1,
+            fullSlots: 1,
+          },
+          { observations: "not_monitored" },
+        ]),
+    );
+    const terminal = watching({ columns: 79, chart });
+    terminal.stdin.write("\t");
+    await until(() => terminal.shows("gateway"));
+    terminal.stdin.write("p");
+    await until(() => terminal.shows("Period: 7d"));
+    terminal.stdin.write("p");
+    await until(() => terminal.shows("Period: 30d"));
+    expect(terminal.lastFrame()).not.toContain("Observations");
+    terminal.rerender(terminal.screen(12, 80));
+    expect(chart).not.toHaveBeenCalled();
+    expect(terminal.lastFrame()).toContain("gateway");
+
+    terminal.rerender(terminal.screen(24, 80));
+    await until(() => terminal.shows("mixed with gap"));
+    const lines = terminal.lastFrame()?.split("\n") ?? [];
+    const incidents = lines.find((line) => line.startsWith("Incidents"));
+    const observations = lines.find((line) => line.startsWith("Observations"));
+    const timelineHeading = lines.findIndex((line) =>
+      line.startsWith("Timeline"),
+    );
+    const range = lines[timelineHeading];
+    expect(lines[timelineHeading + 1]?.slice(11, 16)).toBe("12-16");
+    const labels = lines[timelineHeading + 1]?.slice(13);
+    const ruler = lines[timelineHeading + 2]?.slice(13);
+    expect(incidents?.slice(13)).toBe(`!▲${"─".repeat(58)}`);
+    expect(observations?.slice(13)).toBe(`▓━·${"?".repeat(57)}`);
+    expect(range).toMatch(
+      /2026-12-\d\d.*2027-01-15 08:00:01 UTC · 12h per symbol/,
+    );
+    expect(labels?.slice(8, 13)).toBe("12-21");
+    expect(labels?.slice(58)).toBe("01-15");
+    expect(ruler?.[1]).toBe("─");
+    expect(ruler?.[2]).toBe("┬");
+    expect(ruler?.[10]).toBe("┳");
+    expect(ruler?.[60]).toBe("┤");
+    const tableHeading = lines.findIndex((line) =>
+      line.includes("LAST OBSERVATION"),
+    );
+    expect(lines[tableHeading - 1]?.trim()).toBe("");
+    expect(lines).toContainEqual(expect.stringContaining("LAST OBSERVATION"));
+    expect(terminal.mark).not.toHaveBeenCalled();
+    terminal.rerender(terminal.screen(24, 79));
+    await until(() => !terminal.shows("Observations"));
+    expect(terminal.lastFrame()).toContain("gateway");
+    expect(chart).toHaveBeenCalledTimes(1);
+  });
+
+  it("aligns UTC ticks with their cells and labels the date change on the daily ruler", async () => {
+    const terminal = watching({
+      columns: 80,
+      chart: async (query) =>
+        journalTimelineOf(query, [{ incident: "critical" }]),
+    });
+    terminal.stdin.write("\t");
+    await until(() => terminal.shows("UTC · 30m per symbol"));
+    const lines = terminal.lastFrame()?.split("\n") ?? [];
+    expect(lines).toContain("Node: all · Period: 24h");
+    const start = lines.findIndex((line) => line.startsWith("Timeline"));
+    const axis = lines[start + 1];
+    const labels = axis?.slice(13);
+    const ruler = lines[start + 2]?.slice(13);
+    expect(axis?.slice(11, 16)).toBe("08:00");
+    expect(labels?.[0]).toBe(":");
+    expect(labels?.slice(10, 15)).toBe("14:00");
+    expect(labels?.slice(28, 39)).toBe("01-15 02:00");
+    expect(ruler?.[0]).toBe("├");
+    expect(lines[start + 2]).toMatch(/^1h ticks/);
+    expect(ruler?.[1]).toBe("─");
+    expect(ruler?.[2]).toBe("┬");
+    expect(ruler?.[12]).toBe("┳");
+    expect(ruler?.[36]).toBe("┳");
+    expect(ruler?.[48]).toBe("┤");
+    expect(lines[start + 3]?.[13]).toBe("!");
+
+    terminal.stdin.write("p");
+    await until(() => terminal.shows("UTC · 3h per symbol"));
+    const weekly = terminal.lastFrame()?.split("\n") ?? [];
+    const weekStart = weekly.findIndex((line) => line.startsWith("Timeline"));
+    const weekLabels = weekly[weekStart + 1]?.slice(13);
+    const weekRuler = weekly[weekStart + 2]?.slice(13);
+    expect(weekLabels?.slice(6, 11)).toBe("01-09");
+    expect(weekly[weekStart + 2]).toMatch(/^6h ticks/);
+    expect(weekRuler?.[1]).toBe("─");
+    expect(weekRuler?.[2]).toBe("┬");
+    expect(weekRuler?.[4]).toBe("┬");
+    expect(weekRuler?.[8]).toBe("┳");
+  });
+
+  it("opens scrollable timeline help from the legend without changing the table selection or reading events", async () => {
+    const terminal = watching({
+      columns: 80,
+      ids: [42, 40],
+      chart: async (query) => journalTimelineOf(query),
+    });
+    terminal.stdin.write("\t");
+    await until(() =>
+      /not monitored +\[h\] help/.test(terminal.lastFrame() ?? ""),
+    );
+    expect(terminal.lastFrame()).toContain("2 unread");
+    terminal.stdin.write("j");
+    await until(() => terminal.journal.read().selectedKey === "incident:40");
+    terminal.stdin.write("h");
+    await until(() => terminal.shows("Timeline help"));
+    const help = (terminal.lastFrame() ?? "")
+      .split("\n")
+      .map((line) => line.split("│")[1]?.trim());
+    const title = help.indexOf("Timeline help");
+    const ruler = help.indexOf("Ruler");
+    const controls = help.findIndex((line) => line?.startsWith("[Esc] close"));
+    expect(help[title + 1]).toBe("");
+    expect(help[ruler + 1]).toBe("");
+    expect(help[controls - 1]).toBe("");
+    expect(terminal.lastFrame()).toContain("Each symbol covers the duration");
+    terminal.stdin.write("j");
+    await until(() => terminal.journal.read().timelineHelp === "Ruler".length);
+    terminal.stdin.write("j");
+    await until(
+      () => terminal.journal.read().timelineHelp === "Ruler".length + 1,
+    );
+    terminal.stdin.write("\t");
+    expect(terminal.journal.read().active).toBe(true);
+
+    terminal.rerender(terminal.screen(60, 80));
+    await until(() => terminal.shows("throughout this interval."));
+    const expanded = (terminal.lastFrame() ?? "")
+      .split("\n")
+      .map((line) => line.split("│")[1]?.trim());
+    for (const prefix of [
+      "─ no recorded breach",
+      "▲ warning",
+      "! critical",
+      "━ full",
+      "▒ partial",
+      "░ gap",
+      "▓ mixed with gap",
+      "? unknown",
+      "· not monitored",
+    ]) {
+      const paragraph = expanded.findIndex((line) => line?.startsWith(prefix));
+      expect(paragraph).toBeGreaterThan(0);
+      expect(expanded[paragraph - 1]).toBe("");
+    }
+
+    terminal.rerender(terminal.screen(14, 40));
+    await until(
+      () => terminal.shows("Timeline help") && terminal.shows("[Esc] close"),
+    );
+    terminal.stdin.write("G");
+    await until(() => terminal.shows("throughout this interval."));
+    expect(terminal.lastFrame()).toContain("[Esc] close");
+    terminal.stdin.write("\u001b");
+    await until(() => terminal.journal.read().timelineHelp === undefined);
+    expect(terminal.journal.read().selectedKey).toBe("incident:40");
+    expect(terminal.journal.read().unreadCount).toBe(2);
+    expect(terminal.incident).not.toHaveBeenCalled();
+    expect(terminal.mark).not.toHaveBeenCalled();
+  });
+
+  it("only offers timeline help after the pending period has replaced the displayed list", async () => {
+    const pending = Promise.withResolvers<JournalTimeline>();
+    const chart = vi
+      .fn<NonNullable<JournalSource["journalTimeline"]>>()
+      .mockImplementationOnce(async (query) => journalTimelineOf(query))
+      .mockReturnValueOnce(pending.promise);
+    const terminal = watching({ columns: 80, ids: [42, 40], chart });
+    terminal.stdin.write("\t");
+    await until(() => terminal.shows("[h] help"));
+    terminal.stdin.write("j");
+    await until(() => terminal.journal.read().selectedKey === "incident:40");
+    terminal.stdin.write("p");
+    await until(
+      () =>
+        terminal.shows("Period: 24h · updating") &&
+        chart.mock.calls.length === 2,
+    );
+    expect(terminal.lastFrame()).not.toContain("[h] help");
+    terminal.journal.openTimelineHelp();
+    expect(terminal.journal.read().timelineHelp).toBeUndefined();
+    terminal.stdin.write("h");
+    expect(terminal.journal.read().timelineHelp).toBeUndefined();
+    expect(terminal.journal.read().selectedKey).toBe("incident:40");
+
+    const query = chart.mock.lastCall?.[0];
+    if (query === undefined) throw new Error("expected weekly timeline");
+    pending.resolve(journalTimelineOf(query));
+    await until(
+      () => terminal.shows("Period: 7d") && terminal.shows("[h] help"),
+    );
+    terminal.stdin.write("j");
+    await until(() => terminal.journal.read().selectedKey === "incident:40");
+    terminal.stdin.write("h");
+    await until(() => terminal.shows("Timeline help"));
+    terminal.stdin.write("\u001b");
+    await until(
+      () => terminal.shows("[h] help") && !terminal.shows("Timeline help"),
+    );
+    expect(terminal.journal.read().selectedKey).toBe("incident:40");
+    expect(terminal.mark).not.toHaveBeenCalled();
+  });
+
+  it("lets a list row open while the timeline is slow and still works after a timeline error", async () => {
+    const response = Promise.withResolvers<JournalTimeline>();
+    const terminal = watching({ chart: () => response.promise });
+    terminal.stdin.write("\t");
+    await until(
+      () => terminal.shows("Loading timeline…") && terminal.shows("gateway"),
+    );
+    expect(terminal.mark).not.toHaveBeenCalled();
+    terminal.stdin.write("\r");
+    await until(() => terminal.shows("#42 · gateway"));
+    response.reject(new Error("collector answered 404"));
+    terminal.stdin.write("\u001b");
+    await until(() =>
+      terminal.shows("Timeline unavailable: collector answered 404"),
+    );
+    expect(terminal.lastFrame()).toContain("UTC · Node: all");
+    expect(terminal.lastFrame()).toContain("LAST OBSERVATION");
+    expect(terminal.lastFrame()).toContain("[Enter] open");
+    expect(terminal.lastFrame()).not.toContain("Collector unreachable");
+  });
+
+  it("unblocks a pending table on height-only resize when the timeline no longer fits", async () => {
+    const pending = Promise.withResolvers<JournalTimeline>();
+    const chart = vi
+      .fn<NonNullable<JournalSource["journalTimeline"]>>()
+      .mockImplementationOnce(async (query) => journalTimelineOf(query))
+      .mockReturnValueOnce(pending.promise);
+    const terminal = watching({ columns: 80, rows: 24, chart });
+    terminal.stdin.write("\t");
+    await until(() => terminal.shows("Observations"));
+    terminal.stdin.write("p");
+    await until(
+      () =>
+        terminal.shows("Period: 24h") &&
+        terminal.shows("updating") &&
+        chart.mock.calls.length === 2,
+    );
+
+    terminal.rerender(terminal.screen(14, 80));
+    await until(() => terminal.shows("Period: 7d"));
+    expect(terminal.lastFrame()).not.toContain("Observations");
+    terminal.stdin.write("\r");
+    await until(() => terminal.shows("#42 · gateway"));
+    const query = chart.mock.lastCall?.[0];
+    if (query === undefined) throw new Error("expected weekly timeline");
+    pending.resolve(journalTimelineOf(query));
+    expect(terminal.journal.read().list?.timeline).toBeUndefined();
+  });
+
+  it("labels the table times as UTC when neither the timeline nor the tab clock fits", async () => {
+    const terminal = watching({
+      columns: 40,
+      rows: 14,
+      ids: [42, 40],
+      chart: async (query) => journalTimelineOf(query),
+    });
+    terminal.stdin.write("\t");
+    await until(() => terminal.shows("gateway") && terminal.shows("2 unread"));
+    terminal.stdin.write("p");
+    await until(
+      () => terminal.shows("Period: 7d") && terminal.shows("gateway"),
+    );
+    const lines = terminal.lastFrame()?.split("\n") ?? [];
+    expect(lines[0]).not.toContain("UTC");
+    expect(lines).not.toContainEqual(expect.stringMatching(/^Timeline/));
+    expect(lines).toContain("UTC · Node: all · Period: 7d");
+    expect(lines).toContainEqual(
+      expect.stringMatching(/\d\d-\d\d \d\d:\d\d gateway/),
+    );
+  });
+
   it("shows two episodes and a gap once each without duplicating recovery text", async () => {
     const recovered: IncidentEvent = {
       id: 8,
@@ -213,7 +520,7 @@ describe("watch Journal tab", () => {
     await until(() => terminal.shows("1 unread"));
     terminal.stdin.write("g");
     await until(
-      () => terminal.shows("Gaps only · UTC") && terminal.shows("Gap ended"),
+      () => terminal.shows("Gaps only") && terminal.shows("Gap ended"),
     );
     terminal.stdin.write("\r");
     await until(() => terminal.shows("Inferred at startup"));
@@ -227,7 +534,7 @@ describe("watch Journal tab", () => {
     terminal.stdin.write("\u001b");
     await until(() => !terminal.shows("Gap #42"));
     terminal.stdin.write("\u001b");
-    await until(() => !terminal.shows("Gaps only · UTC"));
+    await until(() => !terminal.shows("Gaps only"));
     expect(terminal.journal.read().selectedKey).toBe("gap:42");
   });
 
@@ -236,7 +543,7 @@ describe("watch Journal tab", () => {
     terminal.stdin.write("\t");
     await until(() => terminal.shows("gateway/disk"));
     expect(terminal.lastFrame()).toMatch(/01-15 +08:00 +gateway\/disk +96%/);
-    expect(terminal.lastFrame()).toContain("UTC");
+    expect(terminal.lastFrame()).toContain("Node: all · Period: 24h");
     expect(terminal.lastFrame()).toContain("[Enter] open");
     expect(terminal.mark).not.toHaveBeenCalled();
   });

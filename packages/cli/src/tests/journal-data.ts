@@ -1,12 +1,16 @@
-import type {
-  CoverageGapListQuery,
-  CoverageGapListResponse,
-  IncidentDetailResponse,
-  IncidentEvent,
-  IncidentSummary,
-  JournalEntry,
-  JournalPage,
-  RecordedCoverageGap,
+import {
+  type CoverageGapListQuery,
+  type CoverageGapListResponse,
+  type IncidentDetailResponse,
+  type IncidentEvent,
+  type IncidentSummary,
+  type JournalEntry,
+  type JournalPage,
+  type JournalTimeline,
+  type JournalTimelineQuery,
+  type RecordedCoverageGap,
+  TIMELINE_BUCKET_SECONDS,
+  type TimelineBucket,
 } from "@ephorate/core";
 
 export const JOURNAL_NOW = 1_800_000_000;
@@ -100,4 +104,29 @@ export function journalPage(
   nextCursor: string | null = null,
 ): JournalPage {
   return { from, to, entries, nextCursor };
+}
+
+export function journalTimelineOf(
+  { from, to, period }: JournalTimelineQuery,
+  samples: readonly Partial<TimelineBucket>[] = [],
+): JournalTimeline {
+  const width = TIMELINE_BUCKET_SECONDS[period];
+  return {
+    from,
+    to,
+    buckets: Array.from(
+      { length: Math.ceil((to - from) / width) },
+      (_, index) => ({
+        from: from + index * width,
+        to: Math.min(to, from + (index + 1) * width),
+        incident: "none",
+        observations: "unknown",
+        collectorGap: false,
+        expectedSlots: 0,
+        measuredSlots: 0,
+        fullSlots: 0,
+        ...samples[index],
+      }),
+    ),
+  };
 }

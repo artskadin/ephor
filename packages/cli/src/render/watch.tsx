@@ -12,6 +12,7 @@ import { collectorVersionWarning } from "../remote-version";
 import { utcClock } from "./clock";
 import type { JournalStore } from "./journal-store";
 import { terminalText } from "./journal-text";
+import { JournalTimelineHelp } from "./journal-timeline-help";
 import { JournalView } from "./journal-view";
 import type { Scroll } from "./scroll";
 import { nodeHeights, StatusTable, wrappedHeight } from "./status-table";
@@ -83,15 +84,23 @@ function TabbedWatch(
   const { updatedMs } = useSyncExternalStore(store.subscribe, store.read);
   useEffect(() => journal.onPoll(updatedMs), [journal, updatedMs]);
   useInput((input, key) => {
-    const { detail, gapDetail, active, draft } = journal.read();
-    if (detail || gapDetail || draft !== undefined) return;
+    const { detail, gapDetail, active, draft, timelineHelp } = journal.read();
+    if (
+      detail ||
+      gapDetail ||
+      draft !== undefined ||
+      timelineHelp !== undefined
+    )
+      return;
     if (key.tab) journal.toggle();
     else if (input === "i") journal.openUnread();
     else if (!active && input === "r") journal.retryReads();
   });
 
   const modal =
-    snapshot.detail !== undefined || snapshot.gapDetail !== undefined;
+    snapshot.detail !== undefined ||
+    snapshot.gapDetail !== undefined ||
+    snapshot.timelineHelp !== undefined;
   const readError = modal ? undefined : snapshot.readError;
   const unread = snapshot.unreadCount;
   const canOpenUnread = unread !== undefined && unread > 0;
@@ -273,13 +282,25 @@ function JournalOverlay(
         flexDirection="column"
         overflow="hidden"
       >
-        <JournalView
-          {...props}
-          pane="detail"
-          focused
-          columns={width - edges}
-          rows={height - edges + 1}
-        />
+        {props.snapshot.timelineHelp !== undefined ? (
+          <JournalTimelineHelp
+            journal={props.journal}
+            offset={props.snapshot.timelineHelp}
+            columns={width - edges}
+            rows={height - edges}
+            colour={props.colour}
+            palette={props.palette}
+            onQuit={props.onQuit}
+          />
+        ) : (
+          <JournalView
+            {...props}
+            pane="detail"
+            focused
+            columns={width - edges}
+            rows={height - edges + 1}
+          />
+        )}
       </Box>
     </Box>
   );

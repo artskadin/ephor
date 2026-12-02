@@ -111,6 +111,31 @@ describe("journal timeline API with SQLite", () => {
     });
   }
 
+  it("keeps a measurement one second before a tick in the preceding bucket", async () => {
+    const tick = FROM + 1 + 20 * HALF_HOUR;
+    await storage.write([], {
+      observedAt: tick - 1,
+      observations: [
+        {
+          ...diskBreach("oslo"),
+          assessment: {
+            state: "breached",
+            severity: "warn",
+            evidence: { kind: "threshold", value: 90 },
+          },
+        },
+      ],
+    });
+    const response = await get(`period=24h&from=${FROM + 1}&to=${NOW + 1}`);
+    expect(response.statusCode).toBe(200);
+    expect(
+      response.json<JournalTimeline>().buckets.slice(19, 21),
+    ).toMatchObject([
+      { from: tick - HALF_HOUR, to: tick, incident: "warn" },
+      { from: tick, incident: "none" },
+    ]);
+  });
+
   it.each([
     ["24h", 86_400, 48, 1800],
     ["7d", 604_800, 56, 10_800],

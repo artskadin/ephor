@@ -279,6 +279,36 @@ export const JournalDetailSchema = z
   })
   .strict();
 
+export const JournalTimelineSchema = z
+  .object({
+    from: Timestamp,
+    to: Timestamp,
+    buckets: z
+      .array(
+        z
+          .object({
+            from: Timestamp,
+            to: Timestamp,
+            incident: z.enum(["none", "warn", "critical"]),
+            observations: z.enum([
+              "full",
+              "partial",
+              "gap",
+              "unknown",
+              "not_monitored",
+            ]),
+            collectorGap: z.boolean(),
+            expectedSlots: Count,
+            measuredSlots: Count,
+            fullSlots: Count,
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(60),
+  })
+  .strict();
+
 export const JournalUnreadSchema = z
   .object({
     count: Count,

@@ -20,10 +20,10 @@ SSH management access and public reachability are separate signals.
   [API](docs/incident-journal-api.md) and [`watch` Journal tab](docs/watch-journal.md)
   read them. The [mixed `/api/journal` endpoint](docs/incident-journal-api.md#get-apijournal-mixed-chronology)
   already returns episodes and collector-wide gaps in chronological order.
-  `watch` uses it for the unified table. The collector also exposes
-  [timeline data](docs/incident-journal-api.md#get-apijournaltimeline).
-  Next: render the two tracks in `watch` and run the acceptance
-  scenarios in the [Journal release plan](docs/journal-release-plan.md).
+  `watch` uses it for the unified table and shows both
+  [timeline tracks](docs/incident-journal-api.md#get-apijournaltimeline).
+  Next: run the acceptance scenarios in the
+  [Journal release plan](docs/journal-release-plan.md).
 - Active `speed` is desirable, but its value, accuracy and traffic cost
   need a separate assessment before choosing a release. `requestFrom`
   remains a proposal.

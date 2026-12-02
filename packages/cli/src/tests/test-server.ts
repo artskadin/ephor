@@ -9,6 +9,7 @@ import type {
   IncidentReadState,
   IncidentUnreadResponse,
   JournalPage,
+  JournalTimeline,
   RemovedAcknowledgementResponse,
   StateResponse,
 } from "@ephorate/core";
@@ -37,6 +38,7 @@ interface CollectorBehaviour {
   incidentQueue?: IncidentUnreadResponse | undefined;
   coverageGapPage?: CoverageGapListResponse | undefined;
   journalPage?: JournalPage | undefined;
+  journalTimeline?: JournalTimeline | undefined;
 }
 
 /** A recorded request, its body read in full. */
@@ -128,6 +130,8 @@ function answerTo(
   const path = request.url?.split("?")[0];
   if (request.method === "GET" && path === "/api/journal")
     return behaviour.journalPage;
+  if (request.method === "GET" && path === "/api/journal/timeline")
+    return behaviour.journalTimeline;
   if (request.method === "GET" && path === "/api/coverage-gaps")
     return behaviour.coverageGapPage;
   if (request.method === "GET" && path === "/api/incidents/unread") {

@@ -12,6 +12,7 @@ import {
   journalGap,
   journalGapPage,
   journalPage,
+  journalTimelineOf,
 } from "./journal-data";
 import {
   closed,
@@ -25,6 +26,37 @@ import {
 const cleanups: (() => Promise<void>)[] = [];
 
 describe("ApiClient journal", () => {
+  it("requests the timeline for the exact journal window and filter", async () => {
+    const query = {
+      from: JOURNAL_NOW - 86_400,
+      to: JOURNAL_NOW,
+      period: "24h",
+      nodeContains: "sLo",
+    } as const;
+    const data = journalTimelineOf(query);
+    const collector = await collectorOf(stateOf(), { journalTimeline: data });
+    cleanups.push(collector.close);
+    const client = new ApiClient({ apiUrl: collector.url, token: TOKEN });
+    await expect(client.journalTimeline(query)).resolves.toEqual(data);
+    expect(collector.requests.map(({ url }) => url)).toEqual([
+      `/api/journal/timeline?from=${query.from}&to=${query.to}&period=24h&nodeContains=sLo`,
+    ]);
+  });
+
+  it("rejects a shifted timeline cell rather than showing it at the wrong time", async () => {
+    const query = {
+      from: JOURNAL_NOW - 86_400,
+      to: JOURNAL_NOW,
+      period: "24h",
+    } as const;
+    const data = journalTimelineOf(query, [{ to: query.from + 1801 }]);
+    const apiUrl = await serverAnswering(200, JSON.stringify(data));
+    const client = new ApiClient({ apiUrl, token: TOKEN });
+    await expect(client.journalTimeline(query)).rejects.toMatchObject({
+      failure: "bad-answer",
+    });
+  });
+
   it("uses the mixed route and treats its cursor as opaque", async () => {
     const gap = gapEntry(journalGap(42));
     const card = incidentEntry(journalCard(42, journalEvent(43), "old-oslo"));

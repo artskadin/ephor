@@ -1,0 +1,199 @@
+import {
+  formatDuration,
+  type JournalTimeline,
+  type JournalTimelineQuery,
+  TIMELINE_BUCKET_SECONDS,
+  type TimelineBucket,
+} from "@ephorate/core";
+import { Box, Text } from "ink";
+import type { ReactElement } from "react";
+import { type TerminalRole, terminalStyle } from "./terminal-style";
+import type { WatchPalette } from "./watch-theme";
+
+const LABEL_WIDTH = 12;
+export const TIMELINE_MIN_COLUMNS = 80;
+export const TIMELINE_ROWS = 8;
+
+const INCIDENTS = {
+  none: { symbol: "─", role: "muted" },
+  warn: { symbol: "▲", role: "warning" },
+  critical: { symbol: "!", role: "critical" },
+} as const satisfies Record<TimelineBucket["incident"], Mark>;
+
+const OBSERVATIONS = {
+  full: { symbol: "━", role: "success" },
+  partial: { symbol: "▒", role: "warning" },
+  gap: { symbol: "░", role: "muted" },
+  unknown: { symbol: "?", role: "muted" },
+  not_monitored: { symbol: "·", role: "muted" },
+} as const satisfies Record<TimelineBucket["observations"], Mark>;
+
+const MIXED_GAP: Mark = { symbol: "▓", role: "warning" };
+const SYMBOLS_PER_TICK = 2;
+const AXIS_LABEL_STEPS = {
+  "24h": 12,
+  "7d": 8,
+  "30d": 10,
+} as const;
+
+interface Mark {
+  symbol: string;
+  role: TerminalRole;
+}
+
+interface TimelineProps {
+  data: JournalTimeline;
+  period: JournalTimelineQuery["period"];
+  showHelp: boolean;
+  colour: boolean;
+  palette: WatchPalette | undefined;
+}
+
+interface AxisLabel {
+  tick: number;
+  padding: number;
+  text: string;
+}
+
+export function JournalTimelineChart({
+  data,
+  period,
+  showHelp,
+  colour,
+  palette,
+}: TimelineProps): ReactElement {
+  const muted = terminalStyle("muted", colour, palette);
+  const accent = terminalStyle("action", colour, palette);
+  const text = terminalStyle(undefined, colour, palette);
+  const start = utc(data.from);
+  const end = utc(data.to);
+  const { labels, ticks } = axis(data, period);
+  const labelledTicks = new Set(labels.map(({ tick }) => tick));
+  const mark = ({ symbol, role }: Mark) => (
+    <Text key={symbol} {...terminalStyle(role, colour, palette)}>
+      {symbol}
+    </Text>
+  );
+  return (
+    <Box flexDirection="column" marginBottom={1}>
+      <Text {...muted} wrap="truncate">
+        {label("Timeline")}
+        {`${start.date} ${start.clock} → ${end.date} ${end.clock} UTC · ${formatDuration(TIMELINE_BUCKET_SECONDS[period])} per symbol`}
+      </Text>
+      <Text {...muted} wrap="truncate">
+        {labels.map(({ tick, padding, text: stamp }) => (
+          <Text key={tick}>
+            {" ".repeat(padding)}
+            <Text {...accent}>{stamp}</Text>
+          </Text>
+        ))}
+      </Text>
+      <Text {...muted} wrap="truncate">
+        {label(
+          `${formatDuration(TIMELINE_BUCKET_SECONDS[period] * SYMBOLS_PER_TICK)} ticks`,
+        )}
+        {ticks.map((symbol, tick) => (
+          <Text key={tick} {...(labelledTicks.has(tick) ? accent : muted)}>
+            {symbol}
+          </Text>
+        ))}
+      </Text>
+      <Text {...text} wrap="truncate">
+        {label("Incidents")}
+        {data.buckets.map(({ from, incident }) => (
+          <Text
+            key={from}
+            {...terminalStyle(INCIDENTS[incident].role, colour, palette)}
+          >
+            {INCIDENTS[incident].symbol}
+          </Text>
+        ))}
+      </Text>
+      <Text {...text} wrap="truncate">
+        {label("Observations")}
+        {data.buckets.map((bucket) => {
+          const value =
+            bucket.collectorGap && bucket.observations === "partial"
+              ? MIXED_GAP
+              : OBSERVATIONS[bucket.observations];
+          return (
+            <Text
+              key={bucket.from}
+              {...terminalStyle(value.role, colour, palette)}
+            >
+              {value.symbol}
+            </Text>
+          );
+        })}
+      </Text>
+      <Text {...muted} wrap="truncate">
+        {mark(INCIDENTS.none)} no recorded breach {mark(INCIDENTS.warn)} warning{" "}
+        {mark(INCIDENTS.critical)} critical
+      </Text>
+      <Text {...muted} wrap="truncate">
+        {mark(OBSERVATIONS.full)} full {mark(OBSERVATIONS.partial)} partial{" "}
+        {mark(OBSERVATIONS.gap)} gap {mark(MIXED_GAP)} mixed with gap{" "}
+        {mark(OBSERVATIONS.unknown)} unknown {mark(OBSERVATIONS.not_monitored)}{" "}
+        not monitored
+        {showHelp && (
+          <>
+            {"  "}
+            <Text {...accent}>[h]</Text>
+            {" help"}
+          </>
+        )}
+      </Text>
+    </Box>
+  );
+}
+
+function label(text: string): string {
+  return `${text.padEnd(LABEL_WIDTH)} `;
+}
+
+function utc(seconds: number): { date: string; clock: string } {
+  const [date = "", time = ""] = new Date(seconds * 1000)
+    .toISOString()
+    .split("T");
+  return { date, clock: time.slice(0, 8) };
+}
+
+function axis(
+  { to, buckets }: JournalTimeline,
+  period: JournalTimelineQuery["period"],
+): { labels: AxisLabel[]; ticks: string[] } {
+  const step = AXIS_LABEL_STEPS[period];
+  const points = buckets.flatMap(({ from }, index) =>
+    index % step === 0 ? [{ at: index, time: from }] : [],
+  );
+  // The right tick is just past the last cell, at the exclusive bound.
+  points.push({ at: buckets.length, time: to });
+  const ticks: string[] = Array.from(
+    { length: buckets.length + 1 },
+    (_, index) => (index % SYMBOLS_PER_TICK === 0 ? "┬" : "─"),
+  );
+  ticks[0] = "├";
+  ticks[buckets.length] = "┤";
+  const labels: AxisLabel[] = [];
+  let usedColumns = 0;
+  let previousDate: string | undefined;
+  for (const { at, time } of points) {
+    const stamp = utc(time);
+    const day = stamp.date.slice(-5);
+    const clock = stamp.clock.slice(0, 5);
+    const text =
+      period !== "24h"
+        ? day
+        : previousDate !== undefined && stamp.date !== previousDate
+          ? `${day} ${clock}`
+          : clock;
+    const anchor = period === "24h" ? text.lastIndexOf(":") : text.indexOf("-");
+    const start = LABEL_WIDTH + 1 + at - anchor;
+    if (at !== 0 && start <= usedColumns) continue;
+    labels.push({ tick: at, padding: start - usedColumns, text });
+    usedColumns = start + text.length;
+    previousDate = stamp.date;
+    if (at > 0 && at < buckets.length) ticks[at] = "┳";
+  }
+  return { labels, ticks };
+}

@@ -6,12 +6,14 @@ import type { Tunnel } from "../tunnel";
 import {
   gapEntry,
   incidentEntry,
+  JOURNAL_NOW,
   journalCard,
   journalDetail,
   journalEvent,
   journalGap,
   journalGapPage,
   journalPage,
+  journalTimelineOf,
 } from "./journal-data";
 import { closedPortUrl, collectorOf, stateOf, TOKEN } from "./test-server";
 
@@ -68,6 +70,12 @@ describe("RemoteCollector", () => {
       incidentEntry(journalCard(42, event)),
       gapEntry(journalGap(41)),
     ]);
+    const query = {
+      from: JOURNAL_NOW - 86_400,
+      to: JOURNAL_NOW,
+      period: "24h",
+    } as const;
+    const timeline = journalTimelineOf(query);
     const collector = await collectorOf(stateOf(), {
       incidentList,
       incidentDetail,
@@ -75,6 +83,7 @@ describe("RemoteCollector", () => {
       incidentQueue,
       coverageGapPage,
       journalPage: mixed,
+      journalTimeline: timeline,
     });
     cleanups.push(collector.close);
     const tunnels = tunnelsTo(collector.url);
@@ -84,6 +93,7 @@ describe("RemoteCollector", () => {
     await expect(remote.incidents({})).resolves.toEqual(incidentList);
     await expect(remote.coverageGaps({})).resolves.toEqual(coverageGapPage);
     await expect(remote.journal({})).resolves.toEqual(mixed);
+    await expect(remote.journalTimeline(query)).resolves.toEqual(timeline);
     await expect(remote.incident(42, {})).resolves.toEqual(incidentDetail);
     await expect(remote.markIncidentRead(42, event.id)).resolves.toEqual(
       incidentRead,
