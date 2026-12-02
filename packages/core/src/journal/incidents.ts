@@ -1,5 +1,6 @@
 import type { Threshold } from "../config/schema";
 import type { Verdict } from "../reachability/verdict";
+import type { TimelineSample } from "./timeline";
 
 export type ObservationStopReason = "not_monitored" | "rule_changed";
 
@@ -95,4 +96,5 @@ export interface IncidentObservation extends IncidentMonitor {
 export interface JournalBatch {
   observedAt: number;
   observations: readonly IncidentObservation[];
+  timeline?: TimelineSample | undefined;
 }

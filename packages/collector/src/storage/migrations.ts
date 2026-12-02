@@ -181,6 +181,59 @@ export const MIGRATIONS: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 7,
+    name: "journal-timeline",
+    apply(database) {
+      database.exec(`
+        CREATE TABLE timeline_epochs (
+          id INTEGER PRIMARY KEY,
+          started_at_ms INTEGER NOT NULL,
+          ended_at_ms INTEGER,
+          last_run_at_ms INTEGER,
+          CHECK (ended_at_ms IS NULL OR ended_at_ms >= started_at_ms)
+        ) STRICT;
+
+        CREATE TABLE timeline_schedules (
+          epoch_id INTEGER NOT NULL REFERENCES timeline_epochs(id),
+          node_name TEXT NOT NULL,
+          probe_name TEXT NOT NULL,
+          interval_ms INTEGER,
+          first_due_at_ms INTEGER,
+          scope_json TEXT NOT NULL CHECK (json_valid(scope_json)),
+          PRIMARY KEY (epoch_id, node_name, probe_name),
+          CHECK (interval_ms IS NULL OR interval_ms > 0),
+          CHECK ((interval_ms IS NULL) = (first_due_at_ms IS NULL))
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE TABLE timeline_slots (
+          due_at_ms INTEGER NOT NULL,
+          epoch_id INTEGER NOT NULL,
+          node_name TEXT NOT NULL,
+          probe_name TEXT NOT NULL,
+          measured_at_ms INTEGER NOT NULL,
+          full_at_ms INTEGER,
+          PRIMARY KEY (due_at_ms, epoch_id, node_name, probe_name),
+          FOREIGN KEY (epoch_id, node_name, probe_name)
+            REFERENCES timeline_schedules(epoch_id, node_name, probe_name)
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE TABLE timeline_samples (
+          observed_at_ms INTEGER NOT NULL,
+          node_name TEXT NOT NULL,
+          severity INTEGER NOT NULL CHECK (severity IN (0, 1, 2)),
+          PRIMARY KEY (observed_at_ms, node_name)
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE TABLE timeline_retention (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+          pruned_before_ms INTEGER NOT NULL
+        ) STRICT;
+
+        CREATE INDEX journal_events_observed_time ON journal_events (observed_at);
+      `);
+    },
+  },
 ];
 
 /** An explicit level never parses `EPHOR_LOG_LEVEL`; safe at import. */

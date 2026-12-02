@@ -16,16 +16,23 @@ import {
   resolveEndpoints,
   type SshQueues,
   type Storage,
+  type TimelineSchedule,
 } from "@ephorate/core";
 import { createExecutor } from "./execution/create-executor";
 import { SshGates } from "./execution/ssh-gates";
 import { inspectSshOptions } from "./execution/ssh-route";
 import { CoverageJournal } from "./journal/coverage-journal";
-import { incidentMonitors, incidentObservations } from "./journal/observations";
+import {
+  incidentMonitors,
+  incidentObservations,
+  timelineSample,
+  timelineSchedules,
+} from "./journal/observations";
 import { Pruner } from "./maintenance/pruner";
 import type { ProbeRegistry } from "./probes/registry";
 import { runWithRetry } from "./probes/with-retry";
 import { systemClock } from "./scheduling/clock";
+import { scheduleKey } from "./scheduling/jitter";
 import { type ForcedRun, Scheduler, type Task } from "./scheduling/scheduler";
 import { TaskExecutor } from "./scheduling/task-executor";
 import { waitBudgetMs } from "./scheduling/wait-budget";
@@ -52,6 +59,8 @@ export class Collector {
   private readonly sshGates: SshGates;
   private readonly wakeWatch: WakeWatch;
   private readonly coverageJournal: CoverageJournal;
+  private readonly timelineByPair = new Map<string, TimelineSchedule>();
+  private timelineEpochId?: number | undefined;
 
   constructor(private readonly options: CollectorOptions) {
     this.resolvedNodes = resolveConfig(
@@ -109,17 +118,38 @@ export class Collector {
       Math.floor(Date.now() / 1000),
     );
 
+    const startedAtMs = systemClock.now();
+    const schedules = timelineSchedules(this.resolvedNodes, startedAtMs);
+    this.timelineEpochId = await this.options.storage.startTimeline(
+      startedAtMs,
+      schedules,
+    );
+    this.timelineByPair.clear();
+    for (const schedule of schedules) {
+      this.timelineByPair.set(
+        scheduleKey(schedule.nodeName, schedule.probeName),
+        schedule,
+      );
+    }
     await this.coverageJournal.start(systemClock.now());
     this.wakeWatch.start();
-    this.scheduler.start();
+    this.scheduler.start(startedAtMs);
     this.pruner.start();
   }
 
-  stop(): Promise<void> {
+  async stop(): Promise<void> {
     this.scheduler.stop();
     this.pruner.stop();
     this.wakeWatch.stop();
-    return this.coverageJournal.stop();
+    await this.coverageJournal.stop();
+    if (this.timelineEpochId !== undefined)
+      await this.options.storage
+        .stopTimeline(this.timelineEpochId, systemClock.now())
+        .catch((cause: unknown) =>
+          this.options.logger.error("timeline epoch could not be closed", {
+            cause,
+          }),
+        );
   }
 
   /** The budget is computed here, where the queues are, for both callers. */
@@ -176,6 +206,10 @@ export class Collector {
 
     const timeoutMs = resolvedProbe.timeout * 1000;
     const startedAt = Math.floor(Date.now() / 1000);
+    const epochId = this.timelineEpochId;
+    const scheduledScope = this.timelineByPair.get(
+      scheduleKey(nodeConfig.name, task.probeName),
+    );
 
     const context: ProbeContext = {
       nodeName: nodeConfig.name,
@@ -247,10 +281,27 @@ export class Collector {
       });
     }
 
-    const observedAt = Math.floor(Date.now() / 1000);
+    const completedAtMs = Date.now();
+    const observedAt = Math.floor(completedAtMs / 1000);
+    const observations = incidentObservations(
+      task.node,
+      task.probeName,
+      points,
+    );
     await this.options.storage.write(points, {
       observedAt,
-      observations: incidentObservations(task.node, task.probeName, points),
+      observations,
+      timeline:
+        scheduledScope === undefined || epochId === undefined
+          ? undefined
+          : timelineSample(
+              epochId,
+              scheduledScope,
+              observations,
+              points,
+              completedAtMs,
+              task.scheduledAtMs,
+            ),
     });
 
     // The measurement is stored; a failure here must not fail the task.

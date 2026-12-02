@@ -111,11 +111,18 @@ const BandwidthSchema = z.preprocess((value, context) => {
 /** In Mbit/s, each direction of the node's port. */
 export type Bandwidth = z.infer<typeof BandwidthTargetSchema>;
 
+// The first due time can add one interval and a tick to a valid Date.
+const MAX_PROBE_INTERVAL_SECONDS = Math.floor(
+  (Number.MAX_SAFE_INTEGER - 8_640_000_000_000_000 - 1000) / 1000,
+);
+
 // The same keys at both levels. `concurrency` is global-only: it caps a
 // resource shared by every node.
 const baseProbeShape = {
   enabled: z.boolean().optional(),
-  interval: Duration.optional(),
+  interval: Duration.pipe(
+    z.int().positive().max(MAX_PROBE_INTERVAL_SECONDS),
+  ).optional(),
   timeout: Duration.optional(),
   retries: z.number().int().min(0).optional(),
 } satisfies z.ZodRawShape;

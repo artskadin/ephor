@@ -49,6 +49,13 @@ export {
   JOURNAL_LIST_DEFAULT_LIMIT,
 } from "./api/journal-list-query";
 export {
+  type JournalTimeline,
+  type JournalTimelineQuery,
+  JournalTimelineQuerySchema,
+  TIMELINE_BUCKET_SECONDS,
+  type TimelineBucket,
+} from "./api/journal-timeline";
+export {
   METRICS_QUERY_DEFAULT_LIMIT,
   METRICS_QUERY_DEFAULT_WINDOW_SECONDS,
   type MetricsQuery,
@@ -99,6 +106,7 @@ export type {
   JournalBatch,
   ObservationStopReason,
 } from "./journal/incidents";
+export type { TimelineSample, TimelineSchedule } from "./journal/timeline";
 export type { LogFields, Logger, LogLevel } from "./logging/logger";
 export { createLogger } from "./logging/logger";
 export {

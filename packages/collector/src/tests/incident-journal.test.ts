@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  buildNodeState,
   createLogger,
   type ProbeReading,
   parseConfig,
@@ -49,6 +50,7 @@ describe("collector incident journal", () => {
   let ruPassed: number;
   let ruPoints: string[];
   let badResponse: boolean;
+  let omitControl: boolean;
   let disk: number;
   let systemFailure: boolean;
   let listeners: string | null;
@@ -64,6 +66,7 @@ describe("collector incident journal", () => {
     ruPassed = 3;
     ruPoints = ["ru1", "ru2", "ru3"];
     badResponse = false;
+    omitControl = false;
     disk = 50;
     systemFailure = false;
     listeners = "443";
@@ -94,6 +97,9 @@ describe("collector incident journal", () => {
       ssh?: unknown;
       bandwidth?: { received: string; sent: string };
       thresholdMetric?: string;
+      regionalCritical?: number;
+      verdictCritical?: number;
+      active?: boolean;
     } = {},
   ) {
     const registry = new ProbeRegistry();
@@ -155,11 +161,13 @@ describe("collector incident journal", () => {
               throw new ProviderResponseError(
                 "fixture provider returned no result",
               );
-            return vantages.map((vantage, index) => ({
-              vantage,
-              method: target.method,
-              ok: vantage.countryCode === "de" || index < ruPassed,
-            }));
+            return vantages
+              .filter((vantage) => !omitControl || vantage.countryCode !== "de")
+              .map((vantage, index) => ({
+                vantage,
+                method: target.method,
+                ok: vantage.countryCode === "de" || index < ruPassed,
+              }));
           },
         }),
         requesterFor: () => ({
@@ -189,6 +197,22 @@ describe("collector incident journal", () => {
             warn: 85,
             critical: options.critical ?? 95,
           },
+          ...(options.regionalCritical === undefined
+            ? {}
+            : {
+                "reachability.endpoint.vpn.ru.tcp": {
+                  critical: options.regionalCritical,
+                  worseWhen: "below",
+                },
+              }),
+          ...(options.verdictCritical === undefined
+            ? {}
+            : {
+                "reachability.endpoint.vpn.verdict": {
+                  critical: options.verdictCritical,
+                  worseWhen: "above",
+                },
+              }),
         },
       },
       registry.descriptors(),
@@ -197,7 +221,7 @@ describe("collector incident journal", () => {
     collector = new Collector({ config, registry, storage, logger: LOGGER });
     await collector.start();
     // Schedule nothing in the background; exercise the same pipeline with forced tasks.
-    await collector.stop();
+    if (!options.active) await collector.stop();
   }
 
   async function measure(probe?: string) {
@@ -571,6 +595,7 @@ describe("collector incident journal", () => {
     await start({ host: "203.0.113.10" });
     ruPassed = 0;
     await measure("reachability");
+    now = startTime + 1800 + 30;
     await measure("reachability");
     expect(events(incidents("network")[0])).toHaveLength(1);
     await closeCollector();
@@ -595,6 +620,15 @@ describe("collector incident journal", () => {
     );
     await reopened.prune(now);
     expect(await reopened.query({ node: "gateway" })).toEqual([]);
+    const graph = await reopened.journalTimeline(
+      { from: startTime, to: startTime + 86_400, period: "24h" },
+      now * 1000,
+    );
+    expect(graph.buckets.slice(0, 3).map(({ incident }) => incident)).toEqual([
+      "critical",
+      "critical",
+      "none",
+    ]);
 
     const before = await reopened.listJournal({
       from: startTime,
@@ -637,6 +671,163 @@ describe("collector incident journal", () => {
       },
     ]);
   });
+
+  async function runScheduledUntil(until: number, beforeRun = () => {}) {
+    const activeCollector = collector;
+    const activeStorage = storage;
+    if (activeCollector === undefined || activeStorage === undefined)
+      throw new Error("test collector not started");
+    const schedules = reader
+      .prepare(`
+      SELECT probe_name AS probe, first_due_at_ms AS due, interval_ms AS interval
+      FROM timeline_schedules
+    `)
+      .all() as unknown as { probe: string; due: number; interval: number }[];
+    const slots = schedules
+      .flatMap(({ probe, due, interval }) => {
+        const expected = [];
+        for (let at = due; at < until * 1000; at += interval)
+          expected.push({ probe, at });
+        return expected;
+      })
+      .sort((left, right) => left.at - right.at);
+    for (const { probe, at } of slots) {
+      now = Math.ceil(at / 1000);
+      beforeRun();
+      await activeCollector.runNow("gateway", [probe]).finished;
+    }
+    return { activeStorage, activeCollector };
+  }
+
+  it("uses scheduled observations of the real probes to distinguish partial and full cells", async () => {
+    await start({ active: true });
+    const boundary = startTime + 1800;
+    const until = boundary + 1800;
+    const { activeStorage } = await runScheduledUntil(until, () => {
+      omitControl = now < boundary;
+    });
+    const result = await activeStorage.journalTimeline(
+      { from: startTime, to: startTime + 86_400, period: "24h" },
+      until * 1000,
+    );
+    expect(result.buckets.slice(0, 3)).toMatchObject([
+      { incident: "none", observations: "partial" },
+      { incident: "none", observations: "full" },
+      { incident: "none", observations: "unknown" },
+    ]);
+    expect(result.buckets[0]?.measuredSlots).toBe(
+      result.buckets[0]?.expectedSlots,
+    );
+    expect(result.buckets[0]?.fullSlots).toBeLessThan(
+      result.buckets[0]?.expectedSlots ?? 0,
+    );
+    expect(result.buckets[1]?.fullSlots).toBe(result.buckets[1]?.expectedSlots);
+  });
+
+  it("keeps a measured regional threshold critical even when the network verdict is partial", async () => {
+    await start({ active: true, regionalCritical: 0.75 });
+    ruPoints = ["ru1", "ru2"];
+    ruPassed = 1;
+    const until = startTime + 1800;
+    const { activeCollector, activeStorage } = await runScheduledUntil(until);
+    const [node] = buildNodeState({
+      nodes: activeCollector.nodes,
+      points: await activeStorage.latest(),
+      now,
+    });
+    expect(node?.reachability).toBe("partial");
+    expect(node?.metrics).toContainEqual(
+      expect.objectContaining({
+        metric: "reachability.endpoint.vpn.ru.tcp",
+        value: 0.5,
+        severity: "critical",
+      }),
+    );
+    const graph = await activeStorage.journalTimeline(
+      { from: startTime, to: startTime + 86_400, period: "24h" },
+      until * 1000,
+    );
+    expect(graph.buckets[0]).toMatchObject({
+      incident: "critical",
+      observations: "full",
+    });
+  });
+
+  it.each([
+    {
+      label: "missing target reports",
+      targets: ["ru"],
+      control: ["de"],
+      points: [],
+      networkSeverity: undefined,
+      regionalCritical: undefined,
+      incident: "none",
+      observations: "partial",
+    },
+    {
+      label: "observed failures without controls",
+      targets: ["ru"],
+      control: [],
+      points: ["ru1", "ru2"],
+      networkSeverity: "critical",
+      regionalCritical: undefined,
+      incident: "critical",
+      observations: "full",
+    },
+    {
+      label: "measured regional threshold with another target missing",
+      targets: ["ru", "kz"],
+      control: ["de"],
+      points: ["ru1", "ru2"],
+      networkSeverity: "warn",
+      regionalCritical: 0.75,
+      incident: "critical",
+      observations: "partial",
+    },
+  ])(
+    "separates the unknown verdict code from measured failures: $label",
+    async ({
+      targets,
+      control,
+      points,
+      networkSeverity,
+      regionalCritical,
+      incident,
+      observations,
+    }) => {
+      await start({
+        active: true,
+        verdictCritical: 3,
+        regions: { targets, control },
+        ...(regionalCritical === undefined ? {} : { regionalCritical }),
+      });
+      ruPoints = points;
+      ruPassed = 0;
+      const until = startTime + 1800;
+      const { activeStorage } = await runScheduledUntil(until);
+      expect(await activeStorage.latest()).toContainEqual(
+        expect.objectContaining({
+          metric: "reachability.endpoint.vpn.verdict",
+          value: 4,
+          meta: expect.objectContaining({ verdict: "unknown" }),
+        }),
+      );
+      const network = incidents("network")[0];
+      if (networkSeverity === undefined) expect(network).toBeUndefined();
+      else {
+        expect(
+          JSON.parse(events(network)[0]?.evidence_json ?? "{}"),
+        ).toMatchObject({
+          severity: networkSeverity,
+        });
+      }
+      const graph = await activeStorage.journalTimeline(
+        { from: startTime, to: startTime + 86_400, period: "24h" },
+        until * 1000,
+      );
+      expect(graph.buckets[0]).toMatchObject({ incident, observations });
+    },
+  );
 
   it("separates an unreadable port inventory and a failed SSH session from observed system problems", async () => {
     await start();

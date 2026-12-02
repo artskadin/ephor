@@ -1,10 +1,17 @@
 import type { ResolvedNode, ResolvedProbe } from "@ephorate/core";
 import type { Clock } from "./clock";
-import { intervalSlotAt } from "./jitter";
+import {
+  intervalSlotAt,
+  SCHEDULER_TICK_MS,
+  scheduleKey,
+  scheduleOffsetMs,
+  startupSlotAt,
+} from "./jitter";
 
 export interface Task {
   node: ResolvedNode;
   probeName: string;
+  scheduledAtMs?: number | undefined;
 }
 
 export interface ForcedRun {
@@ -80,12 +87,26 @@ export class Scheduler {
     return this.inFlight.size;
   }
 
-  start(): void {
+  start(startedAtMs = this.options.clock.now()): void {
     if (this.timer) {
       return;
     }
 
-    this.timer = setInterval(() => this.tick(), this.options.tickMs ?? 1000);
+    const tickMs = this.options.tickMs ?? SCHEDULER_TICK_MS;
+    for (const { key, resolvedProbe } of this.pairs()) {
+      if (resolvedProbe.interval === null) continue;
+      const slot = startupSlotAt(
+        startedAtMs,
+        resolvedProbe.interval * 1000,
+        key,
+        tickMs,
+      );
+      this.lastDispatchedSlot.set(
+        key,
+        Math.max(slot, this.lastDispatchedSlot.get(key) ?? slot),
+      );
+    }
+    this.timer = setInterval(() => this.tick(), tickMs);
   }
 
   stop(): void {
@@ -130,7 +151,7 @@ export class Scheduler {
   }
 
   complete(task: Task): void {
-    const key = pairKey(task);
+    const key = scheduleKey(task.node.config.name, task.probeName);
 
     this.inFlight.delete(key);
 
@@ -150,6 +171,7 @@ export class Scheduler {
       }
 
       const wasForced = this.forcedKeys.delete(key);
+      let scheduledAtMs: number | undefined;
 
       // No interval: only a forced run dispatches it. No slot either, so one
       // given an interval later waits for its own offset.
@@ -157,15 +179,20 @@ export class Scheduler {
         this.lastDispatchedSlot.delete(key);
         if (!wasForced) continue;
       } else {
-        const slot = intervalSlotAt(now, resolvedProbe.interval * 1000, key);
+        const intervalMs = resolvedProbe.interval * 1000;
+        const slot = intervalSlotAt(now, intervalMs, key);
         if (!wasForced && !this.isDue(key, slot)) continue;
 
-        this.lastDispatchedSlot.set(key, slot);
+        this.lastDispatchedSlot.set(
+          key,
+          Math.max(slot, this.lastDispatchedSlot.get(key) ?? slot),
+        );
+        scheduledAtMs = slot * intervalMs + scheduleOffsetMs(key, intervalMs);
       }
 
       this.inFlight.add(key);
       this.markDispatched(key);
-      due.push(task);
+      due.push(scheduledAtMs === undefined ? task : { ...task, scheduledAtMs });
     }
 
     if (due.length > 0) {
@@ -189,7 +216,11 @@ export class Scheduler {
 
         const task = { node, probeName };
 
-        yield { task, key: pairKey(task), resolvedProbe };
+        yield {
+          task,
+          key: scheduleKey(node.config.name, probeName),
+          resolvedProbe,
+        };
       }
     }
   }
@@ -238,10 +269,4 @@ export class Scheduler {
 
     return slot > previous;
   }
-}
-
-// A separator neither part can contain, written as an escape: a raw control
-// byte makes git treat the file as binary.
-function pairKey(task: Task): string {
-  return `${task.node.config.name}\u0000${task.probeName}`;
 }

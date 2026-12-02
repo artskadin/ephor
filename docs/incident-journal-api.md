@@ -56,6 +56,48 @@ again without a cursor. `nextCursor: null` means the list is exhausted.
 Reads neither acknowledge nor mark anything. The existing incident and
 gap routes keep their previous ordering and window semantics.
 
+## `GET /api/journal/timeline`
+
+Returns `{from, to, buckets}` for the journal window, independently of
+its selected row or page. Supply Unix seconds `from` and `to` from
+`/api/journal` and `period=24h|7d|30d`. Windows are half-open, of the
+selected length (or clamped at the epoch). The optional `nodeContains`
+uses the same literal, case-insensitive historical name filter. Collector
+gaps are global, even under a name filter. The time query must match
+the rolling period; there is no unbounded history read.
+
+Buckets are oldest first: 48 × 30 min for `24h`, 56 × 3 h for `7d`,
+and 60 × 12 h for `30d`. Each has `from`, `to`, `incident`, `observations`,
+`collectorGap`, `expectedSlots`, `measuredSlots`, and `fullSlots`.
+An epoch-clamped window can have fewer buckets with a short last bucket.
+
+- `incident`: `none`, `warn`, or `critical`, the worst measured breach at
+  completion time. `none` is no stored breach, not health. A measurement
+  failure is not a measured outage.
+- `expectedSlots`: due runs from recorded plans inside the bucket.
+  `measuredSlots` and `fullSlots` count slots with some or complete
+  coverage before the window's upper bound. Repeats count once;
+  results after the next due time do not fill earlier slots. The API
+  never includes facts beyond `to` or the collector's current second.
+- `observations`: `full` requires a known plan covering the scope
+  throughout the bucket, retained evidence, all expected slots full,
+  and no collector gap. `partial` has evidence but cannot establish full
+  coverage. A measured breach or recovery from an old journal counts
+  as evidence of a measurement without adding a scheduled slot.
+  Stopping monitoring does not count as a measurement. `gap` means an ended
+  collector gap or known due slots without any recorded observation. `unknown` is
+  insufficient evidence, including missing plans or pruned slot history
+  without a remaining observation; `not_monitored` means the recorded
+  plan had no matching checks throughout the bucket. An ended collector
+  gap sets `collectorGap` even if other observations also exist in the
+  same bucket. The graph uses the overlap of a gap already recorded by
+  the collector, even when its end falls outside the requested window.
+  The table still lists the end only in its own window.
+
+The [writer](incident-journal.md#timeline-evidence) preserves the
+historical scope of each run. Timeline reads do not mark incidents read
+or trigger probes.
+
 ## `GET /api/incidents`: list episodes
 
 | Query parameter | Meaning |

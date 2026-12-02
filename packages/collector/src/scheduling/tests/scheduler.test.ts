@@ -4,8 +4,10 @@ import {
   resolveConfig,
 } from "@ephorate/core";
 import { beforeEach, describe, expect, it } from "vitest";
+import { timelineSchedules } from "../../journal/observations";
 import { withProbesOn } from "../../tests/fixtures/probes-on";
 import { FakeClock, sleep } from "../clock";
+import { intervalSlotAt, scheduleKey, scheduleOffsetMs } from "../jitter";
 import { Scheduler, type Task } from "../scheduler";
 
 const SECOND = 1000;
@@ -83,6 +85,30 @@ describe("Scheduler", () => {
     scheduler.tick();
 
     expect(dispatched).toEqual([]);
+  });
+
+  it("uses the recorded first due slot even when the first tick arrives after its boundary", () => {
+    const nodes = nodesFor(["pupa"]);
+    scheduler.setNodes(nodes);
+    const key = scheduleKey("pupa", "fast");
+    const due =
+      (intervalSlotAt(clock.now(), MINUTE, key) + 1) * MINUTE +
+      scheduleOffsetMs(key, MINUTE);
+    clock.advance(due - 1001 - clock.now());
+    const plan = timelineSchedules(nodes, clock.now()).find(
+      ({ probeName }) => probeName === "fast",
+    );
+    expect(plan?.firstDueAtMs).toBe(due);
+    scheduler.start(clock.now());
+    try {
+      clock.advance(1001);
+      scheduler.tick();
+      expect(dispatched).toContainEqual(
+        expect.objectContaining({ probeName: "fast", scheduledAtMs: due }),
+      );
+    } finally {
+      scheduler.stop();
+    }
   });
 
   it("runs each probe exactly once per interval", () => {

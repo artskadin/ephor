@@ -13,6 +13,7 @@ import {
   IncidentReadSchema,
   IncidentUnreadQuerySchema,
   JournalQuerySchema,
+  JournalTimelineQuerySchema,
   type Logger,
   MetricsQuerySchema,
   type RemovedAcknowledgementResponse,
@@ -26,6 +27,7 @@ import {
   getIncident,
   getIncidents,
   getJournal,
+  getJournalTimeline,
   getMetrics,
   getNode,
   getState,
@@ -96,6 +98,14 @@ export function createApiServer(options: ApiServerOptions): FastifyInstance {
       return sendError(reply, 400, describeIssues(query.error));
     reply.header("Cache-Control", "no-store");
     return getJournal(options.deps, query.data);
+  });
+
+  app.get("/api/journal/timeline", async (request, reply) => {
+    const query = JournalTimelineQuerySchema.safeParse(request.query);
+    if (!query.success)
+      return sendError(reply, 400, describeIssues(query.error));
+    reply.header("Cache-Control", "no-store");
+    return getJournalTimeline(options.deps, query.data);
   });
 
   app.get("/api/incidents", async (request, reply) => {

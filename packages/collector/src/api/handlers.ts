@@ -19,6 +19,8 @@ import {
   type JournalPage,
   type JournalPageFilter,
   type JournalQuery,
+  type JournalTimeline,
+  type JournalTimelineQuery,
   METRICS_QUERY_DEFAULT_LIMIT,
   METRICS_QUERY_DEFAULT_WINDOW_SECONDS,
   type MetricsQuery,
@@ -113,6 +115,13 @@ export async function getJournal(
         ).toString("base64url")
       : null;
   return { from, to, entries: page, nextCursor };
+}
+
+export function getJournalTimeline(
+  deps: ApiDeps,
+  query: JournalTimelineQuery,
+): Promise<JournalTimeline> {
+  return deps.storage.journalTimeline(query, (deps.now() + 1) * 1000);
 }
 
 export async function getIncidents(

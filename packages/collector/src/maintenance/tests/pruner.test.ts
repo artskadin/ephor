@@ -24,6 +24,13 @@ function loggerInto(lines: string[]): Logger {
 /** Records what prune() was called with, fails once on demand. */
 class FakeStorage implements Storage {
   async checkpointCoverage() {}
+  async startTimeline() {
+    return 1;
+  }
+  async stopTimeline() {}
+  async journalTimeline(): Promise<never> {
+    throw new Error("not used by pruner");
+  }
   async listCoverageGaps() {
     return [];
   }

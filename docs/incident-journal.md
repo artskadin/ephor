@@ -113,3 +113,37 @@ Timestamps say when Ephor observed a result, not when the service first
 broke or recovered. A row snapshots its subject and events carry facts
 so historical entries stay meaningful after config changes or metric
 pruning.
+
+## Timeline evidence
+
+Migration 7 gives the timeline its own evidence. At collector startup
+SQLite snapshots enabled checks, their scopes and schedules, including
+the first eligible due time for each staggered probe. A restart starts
+a new plan; an orderly stop closes it. After an unclean shutdown the
+last durable collector tick or completed run, whichever is later,
+bounds the previous plan. Changing a destination or rule cannot
+credit its replacement to the old plan.
+On-demand probes have a scope but no expected slots.
+
+Each scheduled slot belongs to a node and probe. A stored result is
+full only if it observed all configured checks for that run, including
+all selected reporting points in every configured target and control
+country for reachability. A measured connection failure counts as an
+observation. A provider failure, zero selected points or no reporting
+points cannot substitute for a measurement. `system` can fill its own
+slot without filling a VPN slot. Slot times use the scheduler's
+stagger, not the time a queued task starts. A late result after the
+next due time remains an observed fact at completion but cannot fill
+the earlier slot. Retries in one slot cannot count twice.
+
+Measured warning and critical facts also survive without a new episode
+event. A threshold on a recorded reachability metric can be more
+severe than the endpoint verdict even when all points reported.
+The incident track does not evaluate an `unknown` verdict's numeric code
+against thresholds; measured reports can still show a breach.
+A failed measurement does not produce either severity on the
+incident track. These facts and slot evidence are written with the
+metrics and incident transitions in one transaction. Raw history
+pruning removes slot evidence and non-breach samples, leaving measured
+breaches, transition events, and stored collector gaps. Before a
+historical plan was recorded there is no coverage denominator.

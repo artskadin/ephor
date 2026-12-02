@@ -14,7 +14,14 @@ import {
   type ResolvedNode,
   type ResolvedProbe,
   resolveEndpoints,
+  type TimelineSample,
+  type TimelineSchedule,
 } from "@ephorate/core";
+import {
+  scheduleKey,
+  scheduleOffsetMs,
+  startupSlotAt,
+} from "../scheduling/jitter";
 
 type Points = ReadonlyMap<string, MetricPoint>;
 
@@ -55,6 +62,146 @@ export function incidentObservations(
         : [{ subject, subjectKey, ruleKey, assessment }];
     },
   );
+}
+
+function suppliesCoverage({ subject }: IncidentMonitor): boolean {
+  // The endpoint's network assessment already carries its country counts.
+  return subject.kind !== "measurement" || subject.check.kind !== "endpoint";
+}
+
+export function timelineSchedules(
+  nodes: readonly ResolvedNode[],
+  startedAtMs: number,
+): TimelineSchedule[] {
+  return nodes.flatMap((node) =>
+    [...node.probes].flatMap(([probeName, probe]) => {
+      const checks = checksFor(node, probeName)
+        .filter(suppliesCoverage)
+        .map(({ subject, subjectKey, ruleKey }) => ({
+          subject,
+          subjectKey,
+          ruleKey,
+        }));
+      if (checks.length === 0) return [];
+      const intervalMs = probe.interval === null ? null : probe.interval * 1000;
+      const key = scheduleKey(node.config.name, probeName);
+      const firstDueAtMs =
+        intervalMs === null
+          ? null
+          : (startupSlotAt(startedAtMs, intervalMs, key) + 1) * intervalMs +
+            scheduleOffsetMs(key, intervalMs);
+      const regions = ReachabilityRegionsSchema.safeParse(
+        probe.settings.regions,
+      );
+      const reachabilityThresholds =
+        probeName === "reachability"
+          ? Object.fromEntries(
+              [...node.thresholds].filter(([metric]) =>
+                probe.metrics.has(metric),
+              ),
+            )
+          : undefined;
+      return [
+        {
+          nodeName: node.config.name,
+          probeName,
+          intervalMs,
+          firstDueAtMs,
+          checks,
+          controls: regions.success ? regions.data.control : [],
+          reachabilityThresholds,
+        },
+      ];
+    }),
+  );
+}
+
+export function timelineSample(
+  epochId: number,
+  schedule: TimelineSchedule,
+  observations: readonly IncidentObservation[],
+  points: readonly MetricPoint[],
+  completedAtMs: number,
+  dueAtMs: number | undefined,
+): TimelineSample {
+  let measured = false;
+  let complete = 0;
+  let severity = measuredReachabilitySeverity(schedule, points);
+  for (const observation of observations) {
+    if (!suppliesCoverage(observation)) continue;
+    const { assessment, subject } = observation;
+    if (subject.kind !== "measurement" && assessment.state === "breached") {
+      if (severity !== "critical") severity = assessment.severity;
+    }
+    if (subject.kind === "network") {
+      const { evidence } = assessment;
+      if (evidence.kind !== "network") continue;
+      const regions = [...subject.targets, ...schedule.controls];
+      const allReported = regions.every((country) =>
+        evidence.countries.some(
+          (result) =>
+            result.country === country &&
+            result.selected > 0 &&
+            result.reported === result.selected,
+        ),
+      );
+      if (allReported) complete++;
+      measured ||= evidence.countries.some(({ reported }) => reported > 0);
+    } else if (
+      subject.kind === "measurement"
+        ? assessment.state === "healthy"
+        : assessment.state !== "not_measured"
+    ) {
+      complete++;
+      measured = true;
+    }
+  }
+  return {
+    epochId,
+    nodeName: schedule.nodeName,
+    probeName: schedule.probeName,
+    completedAtMs,
+    dueAtMs:
+      dueAtMs !== undefined &&
+      schedule.firstDueAtMs !== null &&
+      schedule.intervalMs !== null &&
+      dueAtMs >= schedule.firstDueAtMs &&
+      completedAtMs >= dueAtMs &&
+      completedAtMs < dueAtMs + schedule.intervalMs
+        ? dueAtMs
+        : undefined,
+    coverage:
+      complete === schedule.checks.length
+        ? "full"
+        : measured
+          ? "partial"
+          : "none",
+    severity,
+  };
+}
+
+function measuredReachabilitySeverity(
+  schedule: TimelineSchedule,
+  points: readonly MetricPoint[],
+): TimelineSample["severity"] {
+  const { reachabilityThresholds } = schedule;
+  if (reachabilityThresholds === undefined) return "none";
+  let severity: TimelineSample["severity"] = "none";
+  for (const { metric, value, meta } of points) {
+    const threshold = reachabilityThresholds[metric];
+    // The numeric code for an unknown verdict is not a measured value.
+    if (
+      threshold === undefined ||
+      value === undefined ||
+      !Number.isFinite(value) ||
+      meta?.verdict === "unknown"
+    )
+      continue;
+    const level = exceededThresholdLevel(value, threshold);
+    if (level === "critical") return level;
+    if (level === "warn") severity = level;
+  }
+  return severity;
 }
 
 function check(

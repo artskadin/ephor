@@ -38,15 +38,13 @@ the current card state, including in an older time window.
    and avoid repeating state or the old gap banner. `UPDATED` is neither
    start time nor last successful poll. Label the computer clock UTC;
    preserve dates across midnight and full UTC timestamps in details.
-3. **Next: data for the timeline.** Confirm the evidence contract below before
-   implementing aggregation. Determine how to record expected checks,
-   schedules, scope and observations for new history. Compute both tracks
-   on the server for the whole window and historical node-name matches;
-   use neither the current inventory nor the visible page as a proxy.
-   Prove full and partial coverage are achievable. Measure a 30-day
-   large-fleet fixture locally; do not send all events or raw metrics to
-   the TUI to render a graph.
-4. **Timeline and integration.** Show `Incidents` and `Observations` above
+3. **Implemented: data for the timeline.** The collector records historical
+   schedules and observations, including repeats that do not append
+   incident events. The [timeline API](incident-journal-api.md#get-apijournaltimeline)
+   aggregates both tracks over the full window and historical node-name
+   filter. Tests distinguish full and partial coverage on SQLite; the
+   disk-backed 30-day fixture exercises millions of scheduled slots.
+4. **Next: timeline and integration.** Show `Incidents` and `Observations` above
    the table on the same UTC axis, with distinct plain-mode symbols and a
    short legend. Use 48 × 30 min for 24h, 56 × 3h for 7d, and 60 × 12h
    for 30d. Label actual UTC hours/dates, including date changes. Reuse
@@ -74,6 +72,7 @@ the current card state, including in an older time window.
 | [Persisted run metrics](../packages/collector/src/collector.ts) | A stored attempt or measurement for the timestamp and scope represented by that metric. Metric timestamps use the run start; journal observations use completion. [Reachability metrics](../packages/collector/src/probes/reachability/reachability-probe.ts) carry destination, transport, region scope, and, for measured verdicts, selected/reporting/passing counts. | All expected checks or run slots for a historical window. Points keyed by node, metric and second can replace each other. System points alone do not snapshot the historical machine and threshold rule. [Pruning](../packages/collector/src/storage/sqlite-storage.ts) removes raw history separately from journal facts. |
 | [Recorded collector gaps](incident-journal.md#collector-wide-gaps) | An interval inferred from missing collector activity or the previous checkpoint. | Network failures, proof of coverage outside gaps, or an exact stop time. A checkpoint is not a historical schedule. |
 | [Resolved inventory](../packages/collector/src/journal/observations.ts) | Expected checks for the running config and stop events for tracked open episodes. | The complete historical set of expected checks, rule and interval changes, or a record of all times when checks with no incident were disabled. |
+| [Stored timeline evidence](incident-journal.md#timeline-evidence) | Historical scope and due slots from the new timeline writer, observations within a slot, and separate measured severity at completion. | Schedule or coverage before the writer starts recording. Pruned slots cannot later certify full coverage. |
 
 Use the worst **measured** warning `▲` or critical fact `!` in each
 `Incidents` cell; `─` means no recorded measured breach, not health. A

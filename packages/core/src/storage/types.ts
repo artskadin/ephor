@@ -6,7 +6,12 @@ import type {
   IncidentUnreadResponse,
 } from "../api/incidents";
 import type { JournalEntry, JournalPageFilter } from "../api/journal";
+import type {
+  JournalTimeline,
+  JournalTimelineQuery,
+} from "../api/journal-timeline";
 import type { IncidentMonitor, JournalBatch } from "../journal/incidents";
+import type { TimelineSchedule } from "../journal/timeline";
 import type { MetricStatus } from "../state/node-state";
 import type { MetricPoint } from "../types/metrics";
 
@@ -62,6 +67,15 @@ export interface Storage {
   migrate(): Promise<void>;
   write(points: readonly MetricPoint[], journal?: JournalBatch): Promise<void>;
   checkpointCoverage(checkpoint: CoverageCheckpoint): Promise<void>;
+  startTimeline(
+    atMs: number,
+    schedules: readonly TimelineSchedule[],
+  ): Promise<number>;
+  stopTimeline(epochId: number, atMs: number): Promise<void>;
+  journalTimeline(
+    query: JournalTimelineQuery,
+    observedBeforeMs: number,
+  ): Promise<JournalTimeline>;
   /** Ordered by journal event id descending. `limit` is the fetch limit. */
   listCoverageGaps(
     filter: CoverageGapListFilter,

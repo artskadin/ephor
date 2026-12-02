@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setImmediate } from "node:timers/promises";
 import {
   type Acknowledgement,
   type CoverageCheckpoint,
@@ -15,11 +16,14 @@ import {
   isMetricStatus,
   type JournalBatch,
   type JournalPageFilter,
+  type JournalTimeline,
+  type JournalTimelineQuery,
   type Logger,
   type MetricPoint,
   type QueryFilter,
   type RecordedCoverageGap,
   type Storage,
+  type TimelineSchedule,
 } from "@ephorate/core";
 import { listCoverageGaps, writeCoverage } from "./coverage";
 import { stopUnmonitoredIncidents, writeJournal } from "./journal";
@@ -31,6 +35,13 @@ import {
   unreadIncidents,
 } from "./journal-reader";
 import { applyMigrations, MIGRATIONS, SILENT_LOGGER } from "./migrations";
+import { timelineBuckets } from "./timeline-reader";
+import {
+  pruneTimeline,
+  startTimeline,
+  stopTimeline,
+  writeTimelineSample,
+} from "./timeline-writer";
 
 interface AcknowledgementRow {
   node: string;
@@ -54,7 +65,10 @@ export class SqliteStorage implements Storage {
   private readonly database: DatabaseSync;
   private readonly logger: Logger;
 
-  constructor(path: string, logger: Logger = SILENT_LOGGER) {
+  constructor(
+    private readonly path: string,
+    logger: Logger = SILENT_LOGGER,
+  ) {
     if (path !== ":memory:") {
       mkdirSync(dirname(path), { recursive: true });
     }
@@ -74,7 +88,12 @@ export class SqliteStorage implements Storage {
     points: readonly MetricPoint[],
     journal?: JournalBatch,
   ): Promise<void> {
-    if (points.length === 0 && !journal?.observations.length) return;
+    if (
+      points.length === 0 &&
+      !journal?.observations.length &&
+      !journal?.timeline
+    )
+      return;
 
     // A repeat replaces: a forced run can land in the same second as a
     // scheduled one.
@@ -109,6 +128,8 @@ export class SqliteStorage implements Storage {
         upsertLatest.run(point.node, point.metric, point.ts, value, ok, meta);
       }
       if (journal !== undefined) writeJournal(this.database, journal);
+      if (journal?.timeline !== undefined)
+        writeTimelineSample(this.database, journal.timeline);
     });
   }
 
@@ -116,6 +137,50 @@ export class SqliteStorage implements Storage {
     this.transaction("BEGIN IMMEDIATE", () =>
       writeCoverage(this.database, checkpoint),
     );
+  }
+
+  async startTimeline(
+    atMs: number,
+    schedules: readonly TimelineSchedule[],
+  ): Promise<number> {
+    return this.transaction("BEGIN IMMEDIATE", () =>
+      startTimeline(this.database, atMs, schedules),
+    );
+  }
+
+  async stopTimeline(epochId: number, atMs: number): Promise<void> {
+    stopTimeline(this.database, epochId, atMs);
+  }
+
+  async journalTimeline(
+    query: JournalTimelineQuery,
+    observedBeforeMs: number,
+  ): Promise<JournalTimeline> {
+    const { from, to } = query;
+    if (this.path === ":memory:") {
+      return this.transaction("BEGIN", () => ({
+        from,
+        to,
+        buckets: Array.from(
+          timelineBuckets(this.database, query, observedBeforeMs),
+        ).filter((bucket) => bucket !== null),
+      }));
+    }
+
+    // Keep a consistent WAL snapshot without holding the writer connection
+    // while yielding between slices of a long history read.
+    const reader = new DatabaseSync(this.path, { readOnly: true });
+    const buckets: JournalTimeline["buckets"] = [];
+    try {
+      reader.exec("BEGIN");
+      for (const bucket of timelineBuckets(reader, query, observedBeforeMs)) {
+        if (bucket === null) await setImmediate();
+        else buckets.push(bucket);
+      }
+      return { from, to, buckets };
+    } finally {
+      reader.close();
+    }
   }
 
   async listCoverageGaps(
@@ -220,11 +285,13 @@ export class SqliteStorage implements Storage {
 
   /** History only: `metrics_latest` keeps a silent node's last value, aged. */
   async prune(olderThanTs: number): Promise<number> {
-    const result = this.database
-      .prepare("DELETE FROM metrics WHERE ts < ?")
-      .run(olderThanTs);
-
-    return Number(result.changes);
+    return this.transaction("BEGIN IMMEDIATE", () => {
+      const result = this.database
+        .prepare("DELETE FROM metrics WHERE ts < ?")
+        .run(olderThanTs);
+      pruneTimeline(this.database, olderThanTs * 1000);
+      return Number(result.changes);
+    });
   }
 
   async acknowledge(acknowledgement: Acknowledgement): Promise<void> {

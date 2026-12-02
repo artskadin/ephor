@@ -2,6 +2,12 @@
 // than a random number: the schedule survives restarts, and adding a node
 // moves nobody else. Prometheus staggers scrapes the same way.
 
+export const SCHEDULER_TICK_MS = 1000;
+
+export function scheduleKey(nodeName: string, probeName: string): string {
+  return `${nodeName}\u0000${probeName}`;
+}
+
 /** FNV-1a, 32-bit. */
 export function fnv1aHash(value: string): number {
   let hash = 2_166_136_261;
@@ -27,4 +33,13 @@ export function intervalSlotAt(
   key: string,
 ): number {
   return Math.floor((nowMs - scheduleOffsetMs(key, intervalMs)) / intervalMs);
+}
+
+export function startupSlotAt(
+  startedAtMs: number,
+  intervalMs: number,
+  key: string,
+  tickMs = SCHEDULER_TICK_MS,
+): number {
+  return intervalSlotAt(startedAtMs + tickMs, intervalMs, key);
 }

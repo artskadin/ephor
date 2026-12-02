@@ -330,6 +330,24 @@ describe("buildConfigSchema", () => {
     expect(config.storage.retention).toBe(604_800);
   });
 
+  it.each(["0s", "9007199254740991d", 9_007_199_254_740])(
+    "rejects a probe interval that cannot be a positive safe millisecond duration: %s",
+    (interval) => {
+      const issues = issuesOf({
+        probes: { system: { interval } },
+        nodes: [
+          {
+            name: "solo",
+            host: "203.0.113.10",
+            probes: { system: { interval } },
+          },
+        ],
+      });
+      expect(issues.join("\n")).toContain("probes.system.interval");
+      expect(issues.join("\n")).toContain("nodes.0.probes.system.interval");
+    },
+  );
+
   it("throws a ConfigError that points at the offending field", () => {
     expect(() => parseUsual({ nodes: [] }, TEST_PROBES, "/etc/x.yaml")).toThrow(
       ConfigError,
