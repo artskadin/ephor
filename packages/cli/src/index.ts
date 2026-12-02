@@ -340,7 +340,7 @@ program
       "theme for the interactive screen (default: dark with true colour, otherwise terminal)",
     ).choices(WATCH_THEMES),
   )
-  .option("--no-notify", "no desktop notification when a node's status changes")
+  .option("--no-notify", "no desktop notifications or alert sounds")
   .option(
     "--notify-on <level>",
     "warn: every change; critical: into or out of critical or stale",
@@ -356,6 +356,7 @@ program
     }) => {
       const { runWatch } = await import("./commands/watch");
       const { desktopNotifier } = await import("./notify/desktop-notifier");
+      const { desktopSoundPlayer } = await import("./notify/desktop-sound");
       const { NOTIFY_LEVELS } = await import("./notify/transitions");
       const notifyOn = NOTIFY_LEVELS.find(
         (level) => level === options.notifyOn,
@@ -382,6 +383,9 @@ program
         stdin: process.stdin,
         isTerminal: Boolean(process.stdout.isTTY && process.stdin.isTTY),
         notify: options.notify ? desktopNotifier(process.platform) : undefined,
+        playSound: options.notify
+          ? await desktopSoundPlayer(process.platform)
+          : undefined,
         notifyOn,
       });
     },

@@ -22,8 +22,8 @@ SSH management access and public reachability are separate signals.
   already returns episodes and collector-wide gaps in chronological order.
   `watch` uses it for the unified table and shows both
   [timeline tracks](docs/incident-journal-api.md#get-apijournaltimeline).
-  Next: run the acceptance scenarios in the
-  [Journal release plan](docs/journal-release-plan.md).
+  Acceptance results are recorded in the
+  [Journal release plan](docs/journal-release-plan.md#delivery-stages).
 - Active `speed` is desirable, but its value, accuracy and traffic cost
   need a separate assessment before choosing a release. `requestFrom`
   remains a proposal.

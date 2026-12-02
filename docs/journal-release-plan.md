@@ -56,13 +56,30 @@ the current card state, including in an older time window.
    navigation. The graph takes no focus and never marks events read.
    If the graph API is absent or fails, explain that and keep Journal
    usable.
-5. **Next: release acceptance.** Update the user and API docs. Exercise the
-   bundled CLI backed by real collector storage/API with synthetic
-   observations: 79/80/100 columns, dark/light/ANSI/plain, empty, one
-   node and a mixed fleet. Exercise filters, older pages, scrolling,
-   detail return, resize and shell restoration. Show a week with Tuesday
-   and Thursday failures, a Saturday gap and partial coverage; show a
-   month containing an endpoint replacement. A mockup is not acceptance.
+5. **Accepted: release scenarios.** The bundled CLI was exercised with
+   the real collector API and SQLite using local synthetic observations.
+   The [operator guide](watch-journal.md) and [API reference](incident-journal-api.md)
+   describe the verified behavior.
+
+   - In the weekly fixture, Tuesday's network failure and Thursday's disk
+     warning appear on the incident track. One Friday bucket has results
+     for 24 of 30 expected runs. Saturday has both a gap-only bucket and
+     a bucket with observations and a gap. The API and both timeline
+     tracks agree.
+   - After a restart with the same database, the replacement endpoint is
+     healthy in `Nodes`. Its predecessor keeps the original address and
+     `Monitoring stopped` in both `7d` and `30d`. Its card is reachable in
+     a 40-column terminal as well.
+   - The weekly view was checked in Graphite at 100 columns, Limestone
+     and terminal at 80, and plain at 79, where only the table is shown.
+     The empty database showed unknown coverage at 80 in plain mode,
+     and the single-node restart was checked at 100 and 40 in plain mode.
+   - Mixed-fleet `Nodes` was checked in Graphite across a resize from
+     100 to 80 to 79 columns. Reachability stays separate from disk and
+     stale system data; `status` and `check` retain full diagnostics.
+     The terminal checks also covered historical name filters, pinned
+     older pages, unread handling, scrolling, card return, and shell
+     restoration.
 
 ## Evidence for the timeline
 

@@ -1,12 +1,14 @@
 import type { StateResponse } from "@ephorate/core";
 import { ApiError } from "../api-client";
 import type { Notify } from "../notify/desktop-notifier";
+import type { PlaySound } from "../notify/desktop-sound";
 import {
   describeTransition,
   isWorthNotifying,
   type NotifyLevel,
   SUMMARY_FROM,
   summarizeTransitions,
+  type Transition,
   transitionsBetween,
 } from "../notify/transitions";
 import { clock } from "./clock";
@@ -39,6 +41,7 @@ interface WatchSnapshot {
   outage: Outage | undefined;
   /** Why desktop notifications stopped, after the first one that failed. */
   notificationsFailed: string | undefined;
+  soundFailed: string | undefined;
 }
 
 interface WatchStoreOptions {
@@ -50,6 +53,7 @@ interface WatchStoreOptions {
   now: () => number;
   /** A desktop notification per node whose status changed; off if unset. */
   notify?: Notify | undefined;
+  playSound?: PlaySound | undefined;
   /** Which changes notify; the collector going and coming back always do. */
   notifyOn?: NotifyLevel | undefined;
 }
@@ -64,6 +68,8 @@ export class WatchStore {
   private readonly listeners = new Set<() => void>();
   private timer: NodeJS.Timeout | undefined;
   private stopped = false;
+  private readonly soundLifetime = new AbortController();
+  private playingSound = false;
 
   constructor(private readonly options: WatchStoreOptions) {
     this.snapshot = {
@@ -71,6 +77,7 @@ export class WatchStore {
       updatedMs: options.now(),
       outage: undefined,
       notificationsFailed: undefined,
+      soundFailed: undefined,
     };
   }
 
@@ -90,6 +97,7 @@ export class WatchStore {
   stop(): void {
     this.stopped = true;
     clearTimeout(this.timer);
+    this.soundLifetime.abort();
   }
 
   private async poll(): Promise<void> {
@@ -151,16 +159,23 @@ export class WatchStore {
   // missing `notify-send` must not fail once per node, and the footer
   // says why once.
   private async announce(messages: readonly Message[]): Promise<void> {
-    const { notify } = this.options;
+    void this.announceSound(messages);
+    const { notify, playSound } = this.options;
     if (notify === undefined) return;
 
-    for (const { title, body } of messages) {
+    let requestedSound = false;
+    for (const { title, body, sound = false } of messages) {
       if (this.stopped || this.snapshot.notificationsFailed !== undefined) {
         return;
       }
 
       try {
-        await notify(title, body);
+        const requestSound: boolean =
+          sound &&
+          !requestedSound &&
+          (playSound === undefined || this.snapshot.soundFailed !== undefined);
+        requestedSound ||= requestSound;
+        await notify(title, body, requestSound);
       } catch (error) {
         if (this.stopped) return;
 
@@ -169,6 +184,28 @@ export class WatchStore {
           notificationsFailed: firstLine(error),
         });
       }
+    }
+  }
+
+  private async announceSound(messages: readonly Message[]): Promise<void> {
+    const { playSound } = this.options;
+    if (
+      this.stopped ||
+      playSound === undefined ||
+      this.playingSound ||
+      this.snapshot.soundFailed !== undefined ||
+      !messages.some(({ sound }) => sound)
+    )
+      return;
+
+    this.playingSound = true;
+    try {
+      await playSound(this.soundLifetime.signal);
+    } catch (error) {
+      if (!this.stopped)
+        this.publish({ ...this.snapshot, soundFailed: firstLine(error) });
+    } finally {
+      this.playingSound = false;
     }
   }
 
@@ -203,6 +240,7 @@ function firstLine(error: unknown): string {
 interface Message {
   title: string;
   body: string;
+  sound?: boolean;
 }
 
 // A burst (200 nodes after a restart) is one summary, counted after the
@@ -215,8 +253,17 @@ function transitionMessages(
   const transitions = transitionsBetween(previous, next).filter((transition) =>
     isWorthNotifying(transition, level),
   );
+  const hasSound = ({ to }: Transition) => to === "warn" || to === "critical";
 
   return transitions.length >= SUMMARY_FROM
-    ? [summarizeTransitions(transitions)]
-    : transitions.map(describeTransition);
+    ? [
+        {
+          ...summarizeTransitions(transitions),
+          sound: transitions.some(hasSound),
+        },
+      ]
+    : transitions.map((transition) => ({
+        ...describeTransition(transition),
+        sound: hasSound(transition),
+      }));
 }

@@ -14,13 +14,13 @@ const LABEL_WIDTH = 12;
 export const TIMELINE_MIN_COLUMNS = 80;
 export const TIMELINE_ROWS = 8;
 
-const INCIDENTS = {
+export const INCIDENTS = {
   none: { symbol: "─", role: "muted" },
   warn: { symbol: "▲", role: "warning" },
   critical: { symbol: "!", role: "critical" },
 } as const satisfies Record<TimelineBucket["incident"], Mark>;
 
-const OBSERVATIONS = {
+export const OBSERVATIONS = {
   full: { symbol: "━", role: "success" },
   partial: { symbol: "▒", role: "warning" },
   gap: { symbol: "░", role: "muted" },
@@ -28,7 +28,7 @@ const OBSERVATIONS = {
   not_monitored: { symbol: "·", role: "muted" },
 } as const satisfies Record<TimelineBucket["observations"], Mark>;
 
-const MIXED_GAP: Mark = { symbol: "▓", role: "warning" };
+export const MIXED_GAP: Mark = { symbol: "▓", role: "warning" };
 const SYMBOLS_PER_TICK = 2;
 const AXIS_LABEL_STEPS = {
   "24h": 12,
@@ -36,7 +36,7 @@ const AXIS_LABEL_STEPS = {
   "30d": 10,
 } as const;
 
-interface Mark {
+export interface Mark {
   symbol: string;
   role: TerminalRole;
 }
@@ -191,7 +191,7 @@ function axis(
       period !== "24h"
         ? day
         : previousDate !== undefined && stamp.date !== previousDate
-          ? `${day} ${clock}`
+          ? `${day}·${clock}`
           : clock;
     const anchor = period === "24h" ? text.lastIndexOf(":") : text.indexOf("-");
     const start = LABEL_WIDTH + 1 + at - anchor;

@@ -314,7 +314,7 @@ function NodesWatch(
   props: WatchProps & { tabActions?: readonly WatchAction[] },
 ): ReactElement {
   const { store, apiUrl, scroll, columns } = props;
-  const { state, updatedMs, outage, notificationsFailed } =
+  const { state, updatedMs, outage, notificationsFailed, soundFailed } =
     useSyncExternalStore(store.subscribe, store.read);
   const [, redraw] = useReducer((count: number) => count + 1, 0);
 
@@ -337,6 +337,7 @@ function NodesWatch(
     (notificationsFailed === undefined
       ? ""
       : ` · notifications off: ${notificationsFailed}`) +
+    (soundFailed === undefined ? "" : ` · alert sound off: ${soundFailed}`) +
     // Its own lines: the command in it is to be copied.
     (versionWarning === undefined ? "" : `\n${versionWarning}`);
 

@@ -253,7 +253,8 @@ describe("watch Journal tab", () => {
     expect(axis?.slice(11, 16)).toBe("08:00");
     expect(labels?.[0]).toBe(":");
     expect(labels?.slice(10, 15)).toBe("14:00");
-    expect(labels?.slice(28, 39)).toBe("01-15 02:00");
+    expect(labels?.slice(22, 39)).toBe("20:00 01-15·02:00");
+    expect(labels?.[36]).toBe(":");
     expect(ruler?.[0]).toBe("├");
     expect(lines[start + 2]).toMatch(/^1h ticks/);
     expect(ruler?.[1]).toBe("─");
@@ -291,53 +292,84 @@ describe("watch Journal tab", () => {
     terminal.stdin.write("j");
     await until(() => terminal.journal.read().selectedKey === "incident:40");
     terminal.stdin.write("h");
-    await until(() => terminal.shows("Timeline help"));
-    const help = (terminal.lastFrame() ?? "")
-      .split("\n")
-      .map((line) => line.split("│")[1]?.trim());
-    const title = help.indexOf("Timeline help");
-    const ruler = help.indexOf("Ruler");
-    const controls = help.findIndex((line) => line?.startsWith("[Esc] close"));
-    expect(help[title + 1]).toBe("");
-    expect(help[ruler + 1]).toBe("");
+    await until(() => terminal.shows("How to read the timeline"));
+    const helpRows = () =>
+      (terminal.lastFrame() ?? "").split("\n").flatMap((line) => {
+        const content = line.split("│")[1];
+        return content === undefined ? [] : [content.trimEnd()];
+      });
+    const help = helpRows();
+    expect(help.slice(0, 10)).toEqual([
+      "How to read the timeline",
+      "",
+      "Read one column at a time. Both rows describe the same UTC interval.",
+      "",
+      "  Incidents    !    A critical problem was measured.",
+      "  Observations ━    All expected checks returned complete results.",
+      "",
+      "  Incidents    ─    No warning or critical result was recorded.",
+      "  Observations ░    No results were confirmed. Health is unknown.",
+      "",
+    ]);
+    const controls = help.findIndex((line) => line.startsWith("[Esc] close"));
     expect(help[controls - 1]).toBe("");
-    expect(terminal.lastFrame()).toContain("Each symbol covers the duration");
-    terminal.stdin.write("j");
-    await until(() => terminal.journal.read().timelineHelp === "Ruler".length);
-    terminal.stdin.write("j");
-    await until(
-      () => terminal.journal.read().timelineHelp === "Ruler".length + 1,
-    );
     terminal.stdin.write("\t");
     expect(terminal.journal.read().active).toBe(true);
 
-    terminal.rerender(terminal.screen(60, 80));
-    await until(() => terminal.shows("throughout this interval."));
-    const expanded = (terminal.lastFrame() ?? "")
-      .split("\n")
-      .map((line) => line.split("│")[1]?.trim());
-    for (const prefix of [
-      "─ no recorded breach",
-      "▲ warning",
-      "! critical",
-      "━ full",
-      "▒ partial",
-      "░ gap",
-      "▓ mixed with gap",
-      "? unknown",
-      "· not monitored",
-    ]) {
-      const paragraph = expanded.findIndex((line) => line?.startsWith(prefix));
-      expect(paragraph).toBeGreaterThan(0);
-      expect(expanded[paragraph - 1]).toBe("");
-    }
+    terminal.stdin.write("\u001b[6~");
+    await until(() => terminal.shows("Time scale"));
+    terminal.stdin.write("\u001b[5~");
+    await until(() => terminal.shows("Read one column at a time."));
 
-    terminal.rerender(terminal.screen(14, 40));
+    terminal.rerender(terminal.screen(60, 80));
+    await until(() => terminal.shows("Between ticks"));
+    const expanded = helpRows();
+    for (const prefix of [
+      "─  No recorded breach",
+      "▲  Warning",
+      "!  Critical",
+      "━  Full",
+      "▒  Partial",
+      "░  Gap",
+      "▓  Mixed with gap",
+      "?  Unknown",
+      "·  Not monitored",
+    ]) {
+      const paragraph = expanded.findIndex((line) =>
+        line.trimStart().startsWith(prefix),
+      );
+      expect(paragraph).toBeGreaterThan(0);
+      expect(expanded[paragraph - 1]).not.toBe("");
+    }
+    const full = expanded.findIndex((line) => line.startsWith("  ━  Full"));
+    const explanation = expanded[full]?.indexOf("All expected checks");
+    expect(expanded[full + 1]?.search(/\S/)).toBe(explanation);
+
+    terminal.rerender(terminal.screen(14, 42));
     await until(
-      () => terminal.shows("Timeline help") && terminal.shows("[Esc] close"),
+      () =>
+        terminal.shows("How to read the timeline") &&
+        terminal.shows("[Esc] close"),
     );
     terminal.stdin.write("G");
-    await until(() => terminal.shows("throughout this interval."));
+    await until(() => terminal.shows("intervals red."));
+    const firstHelpLine = () => helpRows()[2]?.trim();
+    for (
+      let attempt = 0;
+      attempt < 40 && firstHelpLine() !== "is incomplete.";
+      attempt++
+    ) {
+      const frame = terminal.lastFrame();
+      terminal.stdin.write("k");
+      await until(() => terminal.lastFrame() !== frame);
+    }
+    expect(firstHelpLine()).toBe("is incomplete.");
+    const frame = terminal.lastFrame();
+    const offset = terminal.journal.read().timelineHelp;
+    terminal.rerender(terminal.screen(14, 43));
+    await until(() => terminal.lastFrame() !== frame);
+    expect(firstHelpLine()).toBe("is incomplete.");
+    expect(terminal.journal.read().timelineHelp).toBe(offset);
     expect(terminal.lastFrame()).toContain("[Esc] close");
     terminal.stdin.write("\u001b");
     await until(() => terminal.journal.read().timelineHelp === undefined);
@@ -380,10 +412,12 @@ describe("watch Journal tab", () => {
     terminal.stdin.write("j");
     await until(() => terminal.journal.read().selectedKey === "incident:40");
     terminal.stdin.write("h");
-    await until(() => terminal.shows("Timeline help"));
+    await until(() => terminal.shows("How to read the timeline"));
     terminal.stdin.write("\u001b");
     await until(
-      () => terminal.shows("[h] help") && !terminal.shows("Timeline help"),
+      () =>
+        terminal.shows("[h] help") &&
+        !terminal.shows("How to read the timeline"),
     );
     expect(terminal.journal.read().selectedKey).toBe("incident:40");
     expect(terminal.mark).not.toHaveBeenCalled();

@@ -1,11 +1,13 @@
 import type { NodeState, StateResponse } from "@ephorate/core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../api-client";
+import type { Notify } from "../../notify/desktop-notifier";
+import type { PlaySound } from "../../notify/desktop-sound";
 import { type WatchSource, WatchStore } from "../watch-store";
 
 const NOW_MS = 1_800_000_000_000;
 
-function stateOf(status: "ok" | "warn"): StateResponse {
+function stateOf(status: NodeState["status"]): StateResponse {
   return {
     now: NOW_MS / 1000,
     nodes: [
@@ -15,7 +17,7 @@ function stateOf(status: "ok" | "warn"): StateResponse {
         reachability: "ok",
         probes: ["reachability"],
         metrics: [],
-        reasons: status === "ok" ? [] : ["achilles is warn"],
+        reasons: status === "ok" ? [] : [`achilles is ${status}`],
       },
     ],
   };
@@ -57,8 +59,9 @@ const stores: WatchStore[] = [];
 function storeOf(
   source: WatchSource,
   tick = () => NOW_MS,
-  notify?: (title: string, body: string) => Promise<void>,
+  notify?: Notify,
   notifyOn: "warn" | "critical" = "warn",
+  playSound?: PlaySound,
 ): WatchStore {
   const store = new WatchStore({
     source,
@@ -67,6 +70,7 @@ function storeOf(
     now: tick,
     notify,
     notifyOn,
+    playSound,
   });
   stores.push(store);
   store.start();
@@ -137,40 +141,147 @@ describe("WatchStore", () => {
     expect(notified).toBe(notifiedAtStop);
   });
 
-  it("sends one notification per status change, none for a repeat", async () => {
-    const sent: [string, string][] = [];
-    const source = sourceOf(stateOf("warn"));
-    const store = storeOf(
-      source,
-      () => NOW_MS,
-      async (title, body) => {
-        sent.push([title, body]);
-      },
-    );
+  it.each([true, false])(
+    "sounds once per transition into warn or critical (local player: %s)",
+    async (local) => {
+      const sent = vi.fn<Notify>(async () => {});
+      const played = vi.fn<PlaySound>(async () => {});
+      const source = sourceOf(
+        stateOf("warn"),
+        stateOf("warn"),
+        stateOf("critical"),
+        stateOf("critical"),
+        stateOf("stale"),
+        stateOf("ok"),
+      );
+      const store = storeOf(
+        source,
+        () => NOW_MS,
+        sent,
+        "warn",
+        local ? played : undefined,
+      );
 
-    await until(() => source.calls >= 4);
+      await until(() => source.calls >= 7);
 
-    expect(sent).toEqual([["ephor: achilles", "ok → warn · achilles is warn"]]);
-    expect(store.read().notificationsFailed).toBeUndefined();
+      expect(sent.mock.calls).toEqual([
+        ["ephor: achilles", "ok → warn · achilles is warn", !local],
+        ["ephor: achilles", "warn → critical · achilles is critical", !local],
+        ["ephor: achilles", "critical → stale · achilles is stale", false],
+        ["ephor: achilles", "stale → ok", false],
+      ]);
+      expect(store.read().notificationsFailed).toBeUndefined();
+      expect(played).toHaveBeenCalledTimes(local ? 2 : 0);
+    },
+  );
+
+  it.each([false, true])(
+    "requests notification sound only once per poll (local player failed: %s)",
+    async (playerFailed) => {
+      const sent = vi.fn<Notify>(async () => {});
+      const played = vi.fn<PlaySound>(async () => {
+        throw new Error("No audio session");
+      });
+      const fleet = (...statuses: NodeState["status"][]): StateResponse => ({
+        now: NOW_MS / 1000,
+        nodes: statuses.flatMap((status, index) =>
+          stateOf(status).nodes.map((node) => ({
+            ...node,
+            name: `node-${index}`,
+            reasons: [],
+          })),
+        ),
+      });
+      const initial = fleet("ok", "ok");
+      const source = sourceOf(
+        fleet("critical", "ok"),
+        initial,
+        fleet("warn", "critical"),
+        fleet("critical", "warn"),
+      );
+      const store = new WatchStore({
+        source,
+        initial,
+        intervalMs: 10,
+        now: () => NOW_MS,
+        notify: sent,
+        playSound: playerFailed ? played : undefined,
+      });
+      stores.push(store);
+      store.start();
+
+      await until(() => source.calls >= 5);
+
+      expect(sent.mock.calls).toEqual([
+        ["ephor: node-0", "ok → critical", !playerFailed],
+        ["ephor: node-0", "critical → ok", false],
+        ["ephor: node-0", "ok → warn", true],
+        ["ephor: node-1", "ok → critical", false],
+        ["ephor: node-0", "warn → critical", true],
+        ["ephor: node-1", "critical → warn", false],
+      ]);
+      expect(played).toHaveBeenCalledTimes(playerFailed ? 1 : 0);
+    },
+  );
+
+  it.each(["notifications", "sound"] as const)(
+    "switches only the failed channel (%s) off and reports why",
+    async (failed) => {
+      const source = sourceOf(
+        stateOf("warn"),
+        stateOf("ok"),
+        stateOf("critical"),
+      );
+      const sent = vi.fn<Notify>(async () => {
+        if (failed === "notifications")
+          throw new Error("spawn osascript ENOENT");
+      });
+      const played = vi.fn<PlaySound>(async () => {
+        if (failed === "sound") throw new Error("spawn afplay ENOENT");
+      });
+      const store = storeOf(source, () => NOW_MS, sent, "warn", played);
+      await until(() => source.calls >= 5);
+
+      expect(sent).toHaveBeenCalledTimes(failed === "notifications" ? 1 : 3);
+      expect(played).toHaveBeenCalledTimes(failed === "sound" ? 1 : 2);
+      expect(store.read().notificationsFailed).toBe(
+        failed === "notifications" ? "spawn osascript ENOENT" : undefined,
+      );
+      expect(store.read().soundFailed).toBe(
+        failed === "sound" ? "spawn afplay ENOENT" : undefined,
+      );
+      if (failed === "sound") expect(sent.mock.calls.at(-1)?.[2]).toBe(true);
+    },
+  );
+
+  it("does not overlap sounds and cancels playback when watch stops", async () => {
+    const sent = vi.fn<Notify>(async () => {});
+    const played = vi.fn<PlaySound>(async (signal) => {
+      await new Promise<void>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    });
+    const source = sourceOf(stateOf("warn"), stateOf("critical"));
+    const store = storeOf(source, () => NOW_MS, sent, "warn", played);
+
+    await until(() => sent.mock.calls.length === 2);
+    expect(played).toHaveBeenCalledTimes(1);
+    const signal = played.mock.calls[0]?.[0];
+    expect(signal?.aborted).toBe(false);
+    store.stop();
+    expect(signal?.aborted).toBe(true);
+    await Promise.resolve();
+    expect(store.read().soundFailed).toBeUndefined();
   });
 
-  it("switches notifications off after the first failure, saying why", async () => {
-    let attempts = 0;
-    const source = sourceOf(stateOf("warn"), stateOf("ok"), stateOf("warn"));
-    const store = storeOf(
-      source,
-      () => NOW_MS,
-      async () => {
-        attempts += 1;
-        throw new Error("spawn notify-send ENOENT");
-      },
-    );
-
-    await until(() => store.read().notificationsFailed !== undefined);
-    await until(() => source.calls >= 5);
-
-    expect(attempts).toBe(1);
-    expect(store.read().notificationsFailed).toBe("spawn notify-send ENOENT");
+  it("plays alerts on a platform without a desktop notifier", async () => {
+    const played = vi.fn<PlaySound>(async () => {});
+    const source = sourceOf(stateOf("critical"));
+    storeOf(source, () => NOW_MS, undefined, "warn", played);
+    await until(() => source.calls >= 3);
+    expect(played).toHaveBeenCalledOnce();
   });
 
   it("at critical, keeps quiet about ok → warn", async () => {
@@ -342,6 +453,44 @@ describe("WatchStore", () => {
     await until(() => source.calls >= 3);
 
     expect(sent).toEqual(["ephor: node-0", "ephor: node-1"]);
+  });
+
+  it("requests one sound for a summary with an unsuppressed warning", async () => {
+    const sent = vi.fn<Notify>(async () => {});
+    const played = vi.fn<PlaySound>(async () => {});
+    const node = stateOf("warn").nodes[0] as NodeState;
+    const initial: StateResponse = {
+      ...stateOf("warn"),
+      nodes: Array.from({ length: 6 }, (_, index) => ({
+        ...node,
+        name: `node-${index}`,
+        status: index === 0 ? "ok" : "warn",
+      })),
+    };
+    const source = sourceOf({
+      ...initial,
+      nodes: initial.nodes.map((each, index) => ({
+        ...each,
+        status: index === 0 ? "warn" : "ok",
+      })),
+    });
+    const store = new WatchStore({
+      source,
+      initial,
+      intervalMs: 10,
+      now: () => NOW_MS,
+      notify: sent,
+      playSound: played,
+    });
+    stores.push(store);
+    store.start();
+
+    await until(() => source.calls >= 3);
+
+    expect(sent.mock.calls).toEqual([
+      ["ephor: 6 nodes changed", "1 warn, 5 ok", false],
+    ]);
+    expect(played).toHaveBeenCalledTimes(1);
   });
 });
 

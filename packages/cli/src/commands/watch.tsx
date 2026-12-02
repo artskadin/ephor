@@ -4,6 +4,7 @@ import { render } from "ink";
 import stringWidth from "string-width";
 import { UsageError } from "../exit-code";
 import type { Notify } from "../notify/desktop-notifier";
+import type { PlaySound } from "../notify/desktop-sound";
 import type { NotifyLevel } from "../notify/transitions";
 import { type JournalSource, JournalStore } from "../render/journal-store";
 import { terminalText } from "../render/journal-text";
@@ -23,6 +24,7 @@ interface WatchOptions {
   /** Both streams: ink's key handling puts stdin into raw mode. */
   isTerminal: boolean;
   notify: Notify | undefined;
+  playSound?: PlaySound | undefined;
   notifyOn: NotifyLevel;
 }
 
@@ -66,6 +68,7 @@ export async function runWatch(options: WatchOptions): Promise<void> {
     intervalMs: options.intervalMs,
     now: Date.now,
     notify: options.notify,
+    playSound: options.playSound,
     notifyOn: options.notifyOn,
   });
   const journal =
@@ -93,7 +96,9 @@ export async function runWatch(options: WatchOptions): Promise<void> {
         remote={options.source.remote}
         colour={colour}
         palette={palette}
-        notifyOn={options.notify ? options.notifyOn : undefined}
+        notifyOn={
+          options.notify || options.playSound ? options.notifyOn : undefined
+        }
         scroll={scroll}
         columns={columns}
         rows={rows}

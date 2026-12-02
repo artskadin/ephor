@@ -24,6 +24,29 @@ The branded background only applies inside the alternate screen that
 `watch` opens; leaving `watch` restores the previous terminal screen.
 `status` and `check` keep using the terminal palette.
 
+## Desktop notifications and sound
+
+While `watch` is running, a notification about a node entering `warn` or
+`critical` triggers an alert sound. An unchanged status does not repeat
+the alert; the first snapshot is only a baseline. This is separate from
+the unread badge.
+
+`watch` selects its sound automatically. On macOS it plays `Glass`; on
+Windows it plays a built-in tone through Windows PowerShell, without
+a desktop banner. On Linux it tries `pw-play`, `paplay`, and `aplay`
+in that order. If no local player is available, `watch` requests a sound
+from the notification service, which may ignore it.
+
+Each poll requests at most one sound, even when it sends several desktop
+notifications. Local sounds do not overlap. If playback fails, the Nodes
+footer explains why and desktop notifications can still work. On Linux,
+subsequent alerts fall back to requesting a sound from the notification
+service.
+
+`--no-notify` turns off both desktop notifications and their sounds.
+`--notify-on critical` limits node notifications to transitions into or
+out of `critical` or `stale`; `ack` still suppresses covered changes.
+
 ## Reading the node table
 
 The clock after the Journal tab and its unread badge shows the current
@@ -85,10 +108,13 @@ with a bold `┳` over both tracks between the left and right boundaries.
 The ruler separately labels the spacing of `┬` ticks. There are two
 symbols between ticks in every period: one hour on `24h`, six hours
 on `7d`, and one day on `30d`.
+Each cell includes its starting instant and excludes its end.
 Short ruler labels omit seconds; a measurement at `18:07:00` belongs
 to the preceding cell if the boundary is `18:07:01`.
 `UPDATED` gives the time of the individual record in minutes; the
-incident card shows seconds. Press **`h`** for the full legend.
+incident card shows seconds. Press **`h`** when the legend shows
+`[h] help`. The shortcut is temporarily hidden while the list loads a
+replacement.
 
 | Track | Symbols |
 | --- | --- |
@@ -100,11 +126,18 @@ turn every later cell into a measured failure, and a collector gap
 does not identify when an endpoint failed. The symbols also work
 with `--plain`.
 
+For example, if four of five nodes report all their expected checks and
+the cell has no recorded collector gap, coverage is `▒` partial. If a
+collector gap ends partway through a cell and results arrive later in
+that cell, it shows `▓`. A new database with no recorded plan or
+measurements shows `?` for that history.
+
 The timeline hides below 80 columns or if there is not enough height
 for it and the table. It takes no focus. While a new window or filter
 loads, the previous complete view keeps its original labels. The
 table is usable while the first timeline loads or if the timeline
-API is unavailable.
+API is unavailable. Whenever the exact-range heading is absent, the
+Journal's filter line labels the table times `UTC`.
 
 ## Collector-wide observation gaps
 

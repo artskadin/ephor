@@ -80,19 +80,27 @@ An epoch-clamped window can have fewer buckets with a short last bucket.
   results after the next due time do not fill earlier slots. The API
   never includes facts beyond `to` or the collector's current second.
 - `observations`: `full` requires a known plan covering the scope
-  throughout the bucket, retained evidence, all expected slots full,
-  and no collector gap. `partial` has evidence but cannot establish full
-  coverage. A measured breach or recovery from an old journal counts
-  as evidence of a measurement without adding a scheduled slot.
-  Stopping monitoring does not count as a measurement. `gap` means an ended
-  collector gap or known due slots without any recorded observation. `unknown` is
-  insufficient evidence, including missing plans or pruned slot history
-  without a remaining observation; `not_monitored` means the recorded
-  plan had no matching checks throughout the bucket. An ended collector
-  gap sets `collectorGap` even if other observations also exist in the
-  same bucket. The graph uses the overlap of a gap already recorded by
-  the collector, even when its end falls outside the requested window.
-  The table still lists the end only in its own window.
+  throughout the bucket, retained evidence, at least one expected slot,
+  all expected slots full, and no collector gap. `partial` has evidence
+  but cannot establish full coverage. A measured breach or recovery
+  from an old journal is evidence of a measurement without adding a
+  scheduled slot.
+  Stopping monitoring does not count as a measurement. With no
+  observations, a recorded collector gap or known unfilled due slots
+  can establish `gap`. `unknown` is insufficient evidence, including
+  missing plans or pruned slot history without a remaining observation;
+  `not_monitored` means the recorded plan had no matching checks
+  throughout the bucket.
+- `collectorGap`: a recorded collector gap overlaps this bucket. If
+  the bucket also contains observations, `observations` is `partial`
+  and `watch` shows `▓`. The overlap can count even when the end falls
+  outside the requested window. The table only lists ends in its window.
+
+For example, five nodes each have six expected runs in a `7d` bucket.
+If four nodes report complete results and the fifth does not report,
+the bucket has `expectedSlots: 30`, `measuredSlots: 24`, `fullSlots: 24`,
+and `observations: "partial"`. With no recorded collector gap this
+appears as `▒`. Measured incident severity is independent of those counts.
 
 The [writer](incident-journal.md#timeline-evidence) preserves the
 historical scope of each run. Timeline reads do not mark incidents read
