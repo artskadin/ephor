@@ -1,7 +1,16 @@
 {
   "name": "ephorate",
-  "version": "0.0.0",
+  "version": "0.9.0",
   "description": "Monitoring for self-hosted VPN nodes: is the node reachable from where its users live?",
+  "homepage": "https://github.com/artskadin/ephor#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/artskadin/ephor.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/artskadin/ephor/issues"
+  },
   "scripts": {
     "build": "tsdown"
   },
