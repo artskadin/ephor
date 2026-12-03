@@ -635,6 +635,10 @@ function isDecisiveCount(value: unknown): value is DecisiveCount {
     typeof candidate.method === "string" &&
     typeof candidate.passed === "number" &&
     typeof candidate.total === "number" &&
+    (candidate.invalid === undefined ||
+      (typeof candidate.invalid === "number" &&
+        Number.isSafeInteger(candidate.invalid) &&
+        candidate.invalid > 0)) &&
     (candidate.reported === undefined || typeof candidate.reported === "number")
   );
 }

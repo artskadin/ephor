@@ -1,6 +1,7 @@
 import {
   type Acknowledgement,
   type DecisiveCount,
+  endpointMetric,
   endpointProblemReason,
   formatDuration,
   type MetricStatus,
@@ -393,25 +394,41 @@ function buildRow(
 
 function reasonsFor(node: NodeState, details: DetailsMode): TableCell[][] {
   const endpoints = node.endpoints ?? [];
-  if (details === "full") {
-    return [
-      ...node.reasons.map((text) => [{ text }]),
-      ...endpoints.map((endpoint) => endpointReason(endpoint, details)),
-    ];
-  }
-
-  const displayedEndpoints = endpoints.filter(needsEndpointDetail);
+  const compact = details === "compact";
+  const displayedEndpoints = compact
+    ? endpoints.filter(needsEndpointDetail)
+    : endpoints;
   const repeatedReasons = new Set(
-    displayedEndpoints.map(endpointProblemReason),
+    displayedEndpoints
+      .filter((endpoint) => compact || endpoint.error !== undefined)
+      .map(endpointProblemReason),
   );
-  const portIssue = portIssueReason(node);
+  const portIssue = compact ? portIssueReason(node) : undefined;
   if (portIssue !== undefined) repeatedReasons.add(GENERIC_PORT_ISSUE);
   return [
     ...node.reasons
-      .filter((reason) => !repeatedReasons.has(reason))
-      .map((reason) => [{ text: compactNodeReason(reason) }]),
+      .filter((reason) => {
+        if (repeatedReasons.has(reason)) return false;
+        const [, kind, detail] =
+          /^reachability probe failing: (\S+) \((.*)\)$/s.exec(reason) ?? [];
+        if (kind === undefined || detail === undefined) return true;
+        const attemptDetail =
+          kind === "bad_response"
+            ? detail.replace(/^status: (\d{3})$/, "HTTP $1")
+            : detail;
+        return !displayedEndpoints.some(
+          ({ error }) =>
+            error === `${kind}: ${detail}` ||
+            error === `${kind}: ${attemptDetail}`,
+        );
+      })
+      .map((reason) => [
+        { text: compact ? compactNodeReason(reason) : reason },
+      ]),
     ...(portIssue === undefined ? [] : [[{ text: portIssue }]]),
-    ...displayedEndpoints.map((endpoint) => endpointReason(endpoint, details)),
+    ...displayedEndpoints.flatMap((endpoint) =>
+      endpointReasons(node, endpoint, details),
+    ),
   ];
 }
 
@@ -465,8 +482,17 @@ function reachabilityCell(
   const verdict = node.reachability ?? "unknown";
   const measured = endpoints.filter(({ verdict }) => verdict !== null);
   const fresh = measured.filter(({ status }) => status !== "stale");
-  const ages = (fresh.length > 0 ? fresh : measured).flatMap(
-    ({ ageSeconds }) => (ageSeconds === undefined ? [] : [ageSeconds]),
+  // With a failed attempt, only date a fresh measurement of this verdict.
+  const ageSources = endpoints.some(({ error }) => error !== undefined)
+    ? fresh.filter(
+        (endpoint) =>
+          endpoint.error === undefined && endpoint.verdict === verdict,
+      )
+    : fresh.length > 0
+      ? fresh
+      : measured;
+  const ages = ageSources.flatMap(({ ageSeconds }) =>
+    ageSeconds === undefined ? [] : [ageSeconds],
   );
   return {
     text: verdict,
@@ -483,11 +509,22 @@ function reachabilityCell(
   };
 }
 
-function endpointReason(endpoint: Endpoint, details: DetailsMode): TableCell[] {
+function endpointReasons(
+  node: NodeState,
+  endpoint: Endpoint,
+  details: DetailsMode,
+): TableCell[][] {
   const method = endpoint.transport.toUpperCase();
   const label = `${endpoint.name} · ${method} ${endpoint.destination}`;
-  const coverage = coverageText(endpoint.attemptRegions ?? [], details);
-  const attempt = coverage === "" ? "" : ` (${coverage})`;
+  if (endpoint.error !== undefined)
+    return failedEndpointReasons(
+      node,
+      endpoint,
+      label,
+      endpoint.error,
+      details,
+    );
+
   const freshness =
     endpoint.status === "stale"
       ? details === "compact" && endpoint.ageSeconds !== undefined
@@ -495,9 +532,9 @@ function endpointReason(endpoint: Endpoint, details: DetailsMode): TableCell[] {
         : " (stale)"
       : "";
   if (endpoint.verdict === null) {
-    const detail = endpoint.error ?? endpoint.reason ?? "no measurement yet";
+    const detail = endpoint.reason ?? "no measurement yet";
     const age = details === "compact" ? freshness : "";
-    return [{ text: `${label} · not measured${age}: ${detail}${attempt}` }];
+    return [[{ text: `${label} · not measured${age}: ${detail}` }]];
   }
 
   const evidence = coverageText(endpoint.regions, details);
@@ -507,20 +544,83 @@ function endpointReason(endpoint: Endpoint, details: DetailsMode): TableCell[] {
       : details === "compact"
         ? evidence
         : `${method === "TCP" ? "TCP connections" : "HTTPS successes"}: ${evidence}`;
-  const failure =
-    endpoint.error === undefined
-      ? ""
-      : `; latest attempt failed: ${endpoint.error}${attempt}`;
   const separator = details === "compact" ? " · " : ": ";
-  const suffix = `${freshness}${separator}${result}${failure}`;
-  if (endpoint.verdict === "down" || endpoint.verdict === "blocked") {
-    return [
+  return [
+    [
       { text: `${label} · ` },
-      { text: endpoint.verdict, role: "critical" },
-      { text: suffix },
-    ];
-  }
-  return [{ text: `${label} · ${endpoint.verdict}${suffix}` }];
+      endpointVerdictCell(endpoint.verdict),
+      { text: `${freshness}${separator}${result}` },
+    ],
+    ...rejectedResultReasons(endpoint.regions),
+  ];
+}
+
+function failedEndpointReasons(
+  node: NodeState,
+  endpoint: Endpoint,
+  label: string,
+  error: string,
+  details: DetailsMode,
+): TableCell[][] {
+  const attempt = metricView(node, endpointMetric(endpoint.name, "attempt"));
+  const saved = metricView(node, endpointMetric(endpoint.name, "verdict"));
+  const attemptedRegions = endpoint.attemptRegions ?? [];
+  const attemptCoverage = coverageText(attemptedRegions, details);
+  const savedCoverage = coverageText(endpoint.regions, details);
+  const stale = saved?.status === "stale" ? " (stale)" : "";
+  const lastResult: TableCell[] =
+    endpoint.verdict === null
+      ? [{ text: "No usable result yet." }]
+      : [
+          { text: `Last usable result${ageAgo(saved)}: ` },
+          endpointVerdictCell(endpoint.verdict),
+          { text: `${stale}${savedCoverage ? ` · ${savedCoverage}` : ""}` },
+        ];
+  return [
+    [{ text: label }],
+    [
+      {
+        text: `Last attempt${ageAgo(attempt)}: ${error.replace(/^bad_response: /, "")}${attemptCoverage ? ` · ${attemptCoverage}` : ""}`,
+      },
+    ],
+    ...rejectedResultReasons(attemptedRegions),
+    lastResult,
+    ...(endpoint.verdict === null
+      ? []
+      : rejectedResultReasons(endpoint.regions, "Previous result · ")),
+  ];
+}
+
+function endpointVerdictCell(
+  verdict: NonNullable<Endpoint["verdict"]>,
+): TableCell {
+  return {
+    text: verdict,
+    role: verdict === "down" || verdict === "blocked" ? "critical" : undefined,
+  };
+}
+
+function ageAgo(view: MetricView | undefined): string {
+  return view?.ageSeconds === undefined
+    ? ""
+    : ` ${formatDuration(view.ageSeconds)} ago`;
+}
+
+function rejectedResultReasons(
+  countries: readonly DecisiveCount[],
+  prefix = "",
+): TableCell[][] {
+  return countries.flatMap(({ region, invalid }) =>
+    invalid === undefined
+      ? []
+      : [
+          [
+            {
+              text: `${prefix}${invalid} ${region.toUpperCase()} ${invalid === 1 ? "result" : "results"} rejected: invalid response from check-host`,
+            },
+          ],
+        ],
+  );
 }
 
 function coverageText(
@@ -528,20 +628,24 @@ function coverageText(
   details: DetailsMode,
 ): string {
   return countries
-    .map(({ region, passed, total, required, reported }) => {
+    .map(({ region, passed, total, required, reported, invalid }) => {
       const country = details === "compact" ? region.toUpperCase() : region;
       const control = required ? "" : " (control)";
       const label = `${country}${control}`;
       if (total === 0) return `${label}: no provider points`;
       if (reported === 0) {
+        const results =
+          invalid === undefined ? "no results" : "no usable results";
         return details === "compact"
-          ? `${label}: no results (${total} selected)`
-          : `${label}: no results from ${total} selected ${total === 1 ? "point" : "points"}`;
+          ? `${label}: ${results} (${total} selected)`
+          : `${label}: ${results} from ${total} selected ${total === 1 ? "point" : "points"}`;
       }
       const coverage =
-        reported === undefined ? "" : ` (${reported}/${total} reported)`;
+        reported === undefined
+          ? ""
+          : ` (${reported}/${total} ${invalid === undefined ? "reported" : "usable"})`;
       if (details === "compact")
-        return `${country} ${passed}/${reported ?? total}${control}${coverage}`;
+        return `${country} ${passed}/${reported ?? total}${invalid === undefined ? "" : " connected"}${control}${coverage}`;
       return `${label} ${passed}/${reported ?? total} reporting points${coverage}`;
     })
     .join(", ");

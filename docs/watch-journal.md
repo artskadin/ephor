@@ -64,6 +64,13 @@ Nodes shows details for endpoint problems, stale measurements, and gaps
 in the reported results. Use `ephor status` to see the full country
 breakdown for every endpoint, including successful ones. In a count
 like `RU 0/3`, the denominator is the number of reporting points.
+If check-host returns an invalid TCP answer, Ephor shows how many
+results it used and how many it rejected. An invalid answer counts
+neither as a successful connection nor as a failed one. After a
+failed attempt, the details label the age of that attempt separately
+from the age of the last usable result, when known.
+Journal cards retain rejected counts for the event that recorded them,
+even after a later check succeeds.
 Nodes shows port problems under the node; `ephor status` also lists
 listening ports.
 

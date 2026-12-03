@@ -896,6 +896,107 @@ describe("StatusTable compact details", () => {
     ],
   } satisfies NonNullable<StateResponse["nodes"][number]["endpoints"]>[number];
 
+  it("dates the measured down endpoint when another endpoint failed to measure", () => {
+    const state: StateResponse = {
+      now: NOW,
+      nodes: [
+        {
+          name: "prague",
+          status: "critical",
+          reachability: "down",
+          probes: ["reachability"],
+          metrics: [
+            {
+              metric: "reachability.endpoint.site.attempt",
+              probe: "reachability",
+              status: "warn",
+              severity: "warn",
+              ageSeconds: 240,
+              expectedEverySeconds: 300,
+            },
+          ],
+          reasons: [],
+          endpoints: [
+            {
+              ...observation,
+              status: "critical",
+              verdict: "down",
+              ageSeconds: 17,
+              regions: observation.regions.map((region) => ({
+                ...region,
+                passed: 0,
+              })),
+            },
+            {
+              ...observation,
+              name: "site",
+              transport: "https",
+              destination: "https://vpn.example.com/",
+              status: "warn",
+              error: "bad_response: HTTP 503",
+            },
+          ],
+        },
+      ],
+    };
+    const output = frame(state, false, "compact");
+    const block = blockOf(output.split("\n"), "prague");
+    expect(cells(block[0])).toEqual(["! prague", "down"]);
+    expect(cells(block[1])).toEqual(["17s"]);
+    expect(output).toContain("Last attempt 4m ago: HTTP 503");
+  });
+
+  it.each(["full", "compact"] as const)(
+    "colours only the saved down verdict red after a failed attempt (%s)",
+    (details) => {
+      const state: StateResponse = {
+        now: NOW,
+        nodes: [
+          {
+            name: "prague",
+            status: "stale",
+            reachability: "unknown",
+            probes: ["reachability"],
+            metrics: [
+              {
+                metric: "reachability.endpoint.vpn.verdict",
+                probe: "reachability",
+                status: "stale",
+                severity: "critical",
+                ageSeconds: 900,
+                expectedEverySeconds: 300,
+              },
+            ],
+            reasons: [],
+            endpoints: [
+              {
+                ...observation,
+                status: "stale",
+                verdict: "down",
+                ageSeconds: 900,
+                error: "bad_response: HTTP 503",
+                regions: observation.regions.map((region) => ({
+                  ...region,
+                  passed: 0,
+                })),
+              },
+            ],
+          },
+        ],
+      };
+      const block = blockOf(frame(state, true, details).split("\n"), "prague");
+      const summary = stripped(block[0] ?? "");
+      expect(cells(summary)).toEqual(["! prague", "unknown"]);
+      const saved = block.find((line) => line.includes("Last usable result"));
+      expect(stripped(saved ?? "")).toContain(
+        "Last usable result 15m ago: down (stale)",
+      );
+      expect(spans(saved).filter(([code]) => code === "31")).toEqual([
+        ["31", "down"],
+      ]);
+    },
+  );
+
   it("keeps disk and network problems, without repeating a healthy HTTPS check", () => {
     const state: StateResponse = {
       now: NOW,
@@ -1013,12 +1114,217 @@ describe("StatusTable compact details", () => {
     };
     const compact = frame(state, false, "compact").replace(/\s+/g, " ");
     expect(compact).toContain(
-      "latest attempt failed: timeout (RU: no results (3 selected))",
+      "Last attempt: timeout · RU: no results (3 selected)",
     );
+    expect(compact).toContain("Last usable result: ok");
+    expect(compact).not.toContain("Last usable result 21s ago");
     expect(compact).not.toContain("measurement failed: timeout");
     expect(compact).toContain("down (stale 15m)");
     expect(compact).toContain("DE 2/2 (control) (2/3 reported)");
     expect(compact).toContain("NL (control): no provider points");
+  });
+
+  it.each(["full", "compact"] as const)(
+    "shows connected points out of usable results and calls out a rejection (%s)",
+    (details) => {
+      const state: StateResponse = {
+        now: NOW,
+        nodes: [
+          {
+            name: "prague",
+            status: "unknown",
+            reachability: "unknown",
+            probes: ["reachability"],
+            metrics: [],
+            reasons: [],
+            endpoints: [
+              {
+                ...observation,
+                verdict: "unknown",
+                status: "unknown",
+                regions: [
+                  {
+                    region: "ru",
+                    required: true,
+                    method: "tcp",
+                    passed: 4,
+                    total: 5,
+                    reported: 4,
+                    invalid: 1,
+                  },
+                  ...observation.regions.filter(({ required }) => !required),
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      const output = frame(state, false, details).replace(/\s+/g, " ");
+      expect(output).toMatch(
+        /ru 4\/4 (?:connected|reporting points) \(4\/5 usable\)/i,
+      );
+      expect(output).toMatch(/de(?: \(control\))? 3\/3/i);
+      expect(output).toContain(
+        "1 RU result rejected: invalid response from check-host",
+      );
+      expect(output).not.toMatch(/ru 4\/5/i);
+      expect(output).not.toContain("Last attempt");
+    },
+  );
+
+  it.each(["full", "compact"] as const)(
+    "shows separate ages for an unsuccessful attempt and the previous measurement (%s)",
+    (details) => {
+      const error = "check-host.net returned an invalid TCP result";
+      const metric = {
+        probe: "reachability",
+        expectedEverySeconds: 300,
+      };
+      const state: StateResponse = {
+        now: NOW,
+        nodes: [
+          {
+            name: "prague",
+            status: "warn",
+            reachability: "unknown",
+            probes: ["reachability"],
+            metrics: [
+              {
+                ...metric,
+                metric: "reachability.endpoint.vpn.attempt",
+                status: "warn",
+                severity: "warn",
+                ageSeconds: 4 * 60,
+              },
+              {
+                ...metric,
+                metric: "reachability.endpoint.vpn.verdict",
+                status: "ok",
+                severity: "ok",
+                ageSeconds: 9 * 60,
+              },
+            ],
+            reasons: [
+              `reachability probe failing: bad_response (${error})`,
+              `vpn: measurement failed: bad_response: ${error}`,
+            ],
+            endpoints: [
+              {
+                ...observation,
+                ageSeconds: 9 * 60,
+                error: `bad_response: ${error}`,
+              },
+            ],
+          },
+        ],
+      };
+      const output = frame(state, false, details);
+      const text = output.replace(/\s+/g, " ");
+      expect(text).toContain("! prague unknown");
+      expect(text).toContain(`Last attempt 4m ago: ${error}`);
+      expect(text).toMatch(/Last usable result 9m ago: ok · ru 3\/3/i);
+      expect(text.split(error)).toHaveLength(2);
+      expect(output).not.toMatch(/^\s+9m\s*$/m);
+    },
+  );
+
+  it("keeps a probe-level cause that is absent from the failed attempt", () => {
+    const state: StateResponse = {
+      now: NOW,
+      nodes: [
+        {
+          name: "prague",
+          status: "warn",
+          reachability: "unknown",
+          probes: ["reachability"],
+          metrics: [],
+          reasons: [
+            "reachability probe failing: internal (check-host.net did not return a request id)",
+          ],
+          endpoints: [
+            {
+              ...observation,
+              verdict: null,
+              regions: [],
+              error: "internal",
+            },
+          ],
+        },
+      ],
+    };
+    const output = frame(state, false, "compact").replace(/\s+/g, " ");
+    expect(output).toContain("check-host.net did not return a request id");
+    expect(output).toContain("Last attempt: internal");
+    expect(output).toContain("No usable result yet.");
+    expect(output).not.toContain("ago");
+  });
+
+  it.each(["full", "compact"] as const)(
+    "shows an HTTP failure once even when the probe and endpoint format it differently (%s)",
+    (details) => {
+      const state: StateResponse = {
+        now: NOW,
+        nodes: [
+          {
+            name: "prague",
+            status: "warn",
+            reachability: "unknown",
+            probes: ["reachability"],
+            metrics: [],
+            reasons: ["reachability probe failing: bad_response (status: 503)"],
+            endpoints: [
+              {
+                ...observation,
+                verdict: null,
+                regions: [],
+                error: "bad_response: HTTP 503",
+              },
+            ],
+          },
+        ],
+      };
+      const output = frame(state, false, details);
+      expect(output).toContain("Last attempt: HTTP 503");
+      expect(output).not.toContain("status: 503");
+    },
+  );
+
+  it("keeps rejections attached to the attempt or previous result they came from", () => {
+    const region = {
+      region: "ru",
+      method: "tcp",
+      required: true,
+      total: 5,
+    } as const;
+    const state: StateResponse = {
+      now: NOW,
+      nodes: [
+        {
+          name: "prague",
+          status: "warn",
+          reachability: "unknown",
+          probes: ["reachability"],
+          metrics: [],
+          reasons: [],
+          endpoints: [
+            {
+              ...observation,
+              verdict: "unknown",
+              regions: [{ ...region, passed: 4, reported: 4, invalid: 1 }],
+              attemptRegions: [
+                { ...region, passed: 0, reported: 0, invalid: 5 },
+              ],
+              error:
+                "bad_response: check-host.net returned an invalid TCP result",
+            },
+          ],
+        },
+      ],
+    };
+    const output = frame(state, false, "compact").replace(/\s+/g, " ");
+    expect(output).toContain(
+      "5 RU results rejected: invalid response from check-host – Last usable result: unknown · RU 4/4 connected (4/5 usable) – Previous result · 1 RU result rejected: invalid response from check-host",
+    );
   });
 });
 

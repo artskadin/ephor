@@ -203,9 +203,14 @@ export function textLineIndex(
 
 function countriesText(countries: readonly CountryEvidence[]): string {
   return countries
-    .map(({ country, selected, reported, passed, role }) => {
+    .map(({ country, selected, reported, passed, role, invalid = 0 }) => {
       const label = `${country}${role === "control" ? " (control)" : ""}`;
       if (selected === 0) return `${label}: no points`;
+      if (invalid > 0) {
+        return reported === 0
+          ? `${label}: no usable results (${invalid} rejected of ${selected} selected)`
+          : `${label} ${passed}/${reported} (${reported}/${selected} usable, ${invalid} rejected)`;
+      }
       if (reported === 0) return `${label}: no results (${selected} selected)`;
       return `${label} ${passed}/${reported}${selected === reported ? "" : ` (${reported}/${selected} reported)`}`;
     })

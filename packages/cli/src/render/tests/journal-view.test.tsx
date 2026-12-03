@@ -768,6 +768,36 @@ describe("watch Journal tab", () => {
         check: { kind: "endpoint" as const, endpoint, targets: ["ru"] },
       },
     };
+    const failed: IncidentEvent = {
+      id: 39,
+      observedAt: now - 120,
+      kind: "opened",
+      assessment: {
+        state: "breached",
+        severity: "warn",
+        evidence: {
+          kind: "measurement",
+          reason: "endpoint_attempt_failed",
+          countries: [
+            {
+              country: "ru",
+              role: "target",
+              selected: 5,
+              reported: 0,
+              passed: 0,
+              invalid: 5,
+            },
+            {
+              country: "de",
+              role: "control",
+              selected: 3,
+              reported: 0,
+              passed: 0,
+            },
+          ],
+        },
+      },
+    };
     const missing: IncidentEvent = {
       id: 45,
       kind: "opened",
@@ -795,7 +825,7 @@ describe("watch Journal tab", () => {
           },
         ]),
       incident: async () => ({
-        ...journalDetail(measurement.id, [measured]),
+        ...journalDetail(measurement.id, [failed, measured]),
         incident: measurement,
       }),
       page: async () =>
@@ -839,7 +869,14 @@ describe("watch Journal tab", () => {
     await until(() => terminal.journal.read().selectedKey === "incident:41");
     terminal.stdin.write("\r");
     await until(() => terminal.shows("vpn-entry measurement · Data back"));
-    expect(terminal.lastFrame()).toContain("Data back: results returned");
+    const card = (terminal.lastFrame() ?? "")
+      .split("\n")
+      .map((line) => line.split("│")[1] ?? "")
+      .join(" ")
+      .replace(/\s+/g, " ");
+    expect(card).toContain("ru: no usable results (5 rejected of 5 selected)");
+    expect(card).toMatch(/de \(control\): no results \(3 selected\)/);
+    expect(card).toContain("Data back: results returned");
     expect(terminal.lastFrame()).not.toContain("Recovered: results returned");
   });
 
