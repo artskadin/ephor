@@ -353,11 +353,7 @@ export class JournalStore {
     const entry =
       list?.entries.find((row) => journalEntryKey(row) === selectedKey) ??
       list?.entries[0];
-    if (entry?.kind === "incident") this.open(entry.incident.id);
-    else if (entry) {
-      this.generation++;
-      this.update({ gapDetail: entry.gap, loading: false, error: undefined });
-    }
+    if (entry) this.openEntry(entry);
   }
 
   openUnread(): void {
@@ -366,39 +362,45 @@ export class JournalStore {
     void this.fetchUnreadQueue();
   }
 
-  nextIncident(direction: -1 | 1): void {
-    const { detail, list } = this.snapshot;
-    if (detail === undefined) return;
-    if (detail.queue) {
-      const index = detail.queue.index + direction;
-      const id = detail.queue.ids[index];
-      if (id !== undefined) this.open(id, { ...detail.queue, index });
+  moveCard(direction: -1 | 1): void {
+    const { detail, gapDetail, list, selectedKey, loading } = this.snapshot;
+    const queue = detail?.queue;
+    if (queue) {
+      const index = queue.index + direction;
+      const id = queue.ids[index];
+      if (id !== undefined) this.openIncident(id, { ...queue, index });
       return;
     }
-    if (list === undefined) return;
+    if ((!detail && !gapDetail) || !list || selectedKey === undefined) return;
     const current = list.entries.findIndex(
-      (row) => row.kind === "incident" && row.incident.id === detail.id,
+      (row) => journalEntryKey(row) === selectedKey,
     );
     if (current === -1) return;
-    const target =
-      direction === 1
-        ? list.entries.slice(current + 1).find((row) => row.kind === "incident")
-        : list.entries
-            .slice(0, current)
-            .findLast((row) => row.kind === "incident");
-    if (target !== undefined) this.open(target.incident.id);
-    else if (
-      direction === 1 &&
-      list.nextCursor !== null &&
-      !this.snapshot.loading
-    ) {
-      void this.fetchOlder(list, detail.id);
-    }
+    const target = list.entries[current + direction];
+    if (target) this.openEntry(target);
+    else if (direction === 1 && list.nextCursor !== null && !loading)
+      void this.fetchOlder(list, selectedKey);
   }
 
-  private open(id: number, queue?: UnreadQueue): void {
+  private openEntry(entry: JournalEntry): void {
+    if (entry.kind === "incident") {
+      this.openIncident(entry.incident.id);
+      return;
+    }
+    this.generation++;
+    this.update({
+      detail: undefined,
+      gapDetail: entry.gap,
+      selectedKey: journalEntryKey(entry),
+      loading: false,
+      error: undefined,
+    });
+  }
+
+  private openIncident(id: number, queue?: UnreadQueue): void {
     this.update({
       detail: { id, offset: 0, queue },
+      gapDetail: undefined,
       ...(queue === undefined ? { selectedKey: `incident:${id}` } : {}),
     });
     void this.fetchDetail(id);
@@ -766,18 +768,18 @@ export class JournalStore {
       this.generation === generation &&
       !this.snapshot.active
     ) {
-      this.open(first, { ids, index: 0 });
+      this.openIncident(first, { ids, index: 0 });
     }
   }
 
   private async fetchOlder(
     previous: DisplayedPage,
-    openFrom?: number,
+    openFrom?: string,
   ): Promise<void> {
     const generation = this.generation + 1;
     const { selectedKey, gapsOnly } = this.snapshot;
     const entries: JournalEntry[] = [];
-    let nextId: number | undefined;
+    let next: JournalEntry | undefined;
     await this.load(
       async () => {
         const keys = new Set(previous.entries.map(journalEntryKey));
@@ -804,16 +806,15 @@ export class JournalStore {
             keys.add(key);
             entries.push(entry);
             last = entry;
-            if (entry.kind === "incident") nextId ??= entry.incident.id;
           }
           cursor = page.nextCursor;
-          if (openFrom === undefined || nextId !== undefined) break;
+          if (openFrom === undefined || entries.length > 0) break;
         }
         return cursor;
       },
       (nextCursor) => {
         this.windowPinned = true;
-        const next = entries[0];
+        next = entries[0];
         const current = this.snapshot.list;
         return {
           list: {
@@ -834,12 +835,11 @@ export class JournalStore {
     );
     if (
       openFrom !== undefined &&
-      nextId !== undefined &&
+      next &&
       this.generation === generation &&
-      this.snapshot.detail?.id === openFrom
-    ) {
-      this.open(nextId);
-    }
+      this.snapshot.selectedKey === openFrom
+    )
+      this.openEntry(next);
   }
 
   private async fetchDetail(

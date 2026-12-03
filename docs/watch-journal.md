@@ -182,13 +182,14 @@ notification. If the collector does not support it, Nodes still works.
 
 ## Browse open cards
 
-If opened with **Enter** in Journal, **`←` / `→`** follow the filtered
-table order, including cards already read, and skip gap rows. At the
-end of a loaded page, **`→`** loads older pages using the same cursor.
-**`Esc`** closes the overlay and, in Journal, selects the last open card.
+In a card opened with **Enter** in Journal, **`←` / `→`** open the
+previous or next row in the filtered table, including collector gaps
+and incidents already read. At the end of a loaded page, **`→`** loads
+older rows using the same cursor. **Esc** returns to the last row you
+opened. The **`i`** queue in Nodes keeps its own order and excludes gaps.
 
-**`↑` / `↓`** or **`k` / `j`** scroll the card, and **`PgUp` / `PgDn`**
-move by a page. If a long destination does not fit above the events,
+In an incident card, **`↑` / `↓`** or **`k` / `j`** scroll, and
+**`PgUp` / `PgDn`** move by a page. If a long destination does not fit,
 scroll down through the address and then into the events. At the end
 of a loaded event page, moving forward loads the next. **`r`** checks
 for newer events; the open card does not automatically load them.

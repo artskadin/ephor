@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Acknowledgement, CheckResponse } from "@ephorate/core";
 import { afterEach, describe, expect, it } from "vitest";
+import { VERSION } from "../version";
 import {
   fakeEphorDirectory,
   fakeSshDirectory,
@@ -194,12 +195,16 @@ describe("ephor", () => {
     expect(command.stdout).toMatch(/--json/);
   });
 
-  it("tells its version, exit 0", async () => {
-    const run = await ephor(["--version"]);
+  it.each(["-v", "-V", "--version"])(
+    "tells its version with %s, exit 0",
+    async (flag) => {
+      const run = await ephor([flag]);
 
-    expect(run.code).toBe(0);
-    expect(run.stdout).toMatch(/^\d+\.\d+\.\d+/);
-  });
+      expect(run.code).toBe(0);
+      expect(run.stdout).toBe(`${VERSION}\n`);
+      expect(run.stderr).toBe("");
+    },
+  );
 
   // Commander's own refusals exit 1 by default, a code the contract does not
   // use: a refusal is a tool error like any other, 2. With a token in the
@@ -476,7 +481,9 @@ describe("ephor init", () => {
 
     const first = await ephor(["init", "--config", config]);
     const again = await ephor(["init", "--config", config]);
-    const check = await ephor(["check", "--config", config]);
+    const check = await ephor(["check", "--config", config], {
+      EPHOR_API_URL: await closedPortUrl(),
+    });
 
     expect(first.code).toBe(0);
     expect(first.stdout).toContain(`created ${config}`);

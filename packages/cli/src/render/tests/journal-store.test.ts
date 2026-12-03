@@ -613,7 +613,7 @@ describe("JournalStore", () => {
     expect(source.markIncidentRead).not.toHaveBeenCalled();
   });
 
-  it("opens the next card across pages using the same window and node filter", async () => {
+  it("opens adjacent gaps and incidents across pages using the same window and node filter", async () => {
     const request = vi
       .fn<JournalSource["journal"]>()
       .mockImplementation(async (query) => {
@@ -646,22 +646,83 @@ describe("JournalStore", () => {
     await turn();
     journal.openSelected();
     await turn();
-    journal.nextIncident(1);
+    journal.moveCard(1);
     await turn();
-    journal.nextIncident(1);
+    expect(journal.read().detail?.id).toBe(8);
+    journal.moveCard(1);
+    await turn();
+    expect(request).toHaveBeenLastCalledWith({ cursor: "gap-page" });
+    expect(journal.read().gapDetail?.id).toBe(8);
+    expect(journal.read().detail).toBeUndefined();
+    journal.moveCard(1);
     await turn();
     expect(request).toHaveBeenLastCalledWith({ cursor: "incident-page" });
     expect(journal.read().detail?.id).toBe(5);
-    journal.nextIncident(-1);
+    expect(journal.read().gapDetail).toBeUndefined();
+    journal.moveCard(-1);
     await turn();
-    expect(journal.read().detail?.id).toBe(8);
+    expect(journal.read().gapDetail?.id).toBe(8);
     journal.back();
     expect(journal.read()).toMatchObject({
       active: true,
-      selectedKey: "incident:8",
+      selectedKey: "gap:8",
       nodeContains: "gate",
+      list: { from: JOURNAL_NOW - 86_399, to: JOURNAL_NOW + 1 },
     });
     expect(source.markIncidentRead).not.toHaveBeenCalled();
+  });
+
+  it("does not reopen a card when a page requested from a gap arrives after Escape", async () => {
+    const older = Promise.withResolvers<JournalPage>();
+    const gap = gapEntry(journalGap(42));
+    const { journal, source } = fixture({
+      journal: async (query) =>
+        "cursor" in query ? older.promise : journalPage({}, [gap], "older"),
+    });
+    await openFirst(journal);
+    expect(journal.read().gapDetail?.id).toBe(42);
+    journal.moveCard(1);
+    expect(journal.read().loading).toBe(true);
+
+    journal.back();
+    older.resolve(
+      journalPage({}, [
+        incidentEntry(
+          journalCard(40, { ...journalEvent(40), observedAt: JOURNAL_NOW - 1 }),
+        ),
+      ]),
+    );
+    await turn();
+
+    expect(journal.read().loading).toBe(false);
+    expect(journal.read().gapDetail).toBeUndefined();
+    expect(journal.read().detail).toBeUndefined();
+    expect(journal.read().selectedKey).toBe("gap:42");
+    expect(journal.read().list?.entries).toEqual([gap]);
+    expect(source.incident).not.toHaveBeenCalled();
+    expect(source.markIncidentRead).not.toHaveBeenCalled();
+  });
+
+  it("keeps the gap card open when a later row invalidates the older page", async () => {
+    const gap = gapEntry(journalGap(42));
+    const older = incidentEntry(
+      journalCard(40, { ...journalEvent(40), observedAt: JOURNAL_NOW - 1 }),
+    );
+    const { journal, source } = fixture({
+      journal: async (query) =>
+        "cursor" in query
+          ? journalPage({}, [older, gap])
+          : journalPage({}, [gap], "older"),
+    });
+    await openFirst(journal);
+    journal.moveCard(1);
+    await turn();
+
+    expect(journal.read().error).toContain("journal rows out of order");
+    expect(journal.read().gapDetail?.id).toBe(42);
+    expect(journal.read().selectedKey).toBe("gap:42");
+    expect(journal.read().list?.entries).toEqual([gap]);
+    expect(source.incident).not.toHaveBeenCalled();
   });
 
   it("saves shown prefixes independently when moving between cards", async () => {
@@ -691,7 +752,7 @@ describe("JournalStore", () => {
     await turn();
     journal.saw(42, [1]);
     journal.saw(42, [3]);
-    journal.nextIncident(1);
+    journal.moveCard(1);
     await turn();
     journal.saw(40, [2]);
     expect(mark.mock.calls).toEqual([
@@ -749,7 +810,7 @@ describe("JournalStore", () => {
     await openFirst(journal);
     journal.saw(8, [10]);
     journal.saw(8, [12, 14]);
-    journal.nextIncident(1);
+    journal.moveCard(1);
     await turn();
     first.reject(new Error("connection lost"));
     await turn();
@@ -817,9 +878,9 @@ describe("JournalStore", () => {
     await turn();
     expect(source.markIncidentRead.mock.calls).toEqual([[8, 10]]);
 
-    journal.nextIncident(1);
+    journal.moveCard(1);
     await turn();
-    journal.nextIncident(-1);
+    journal.moveCard(-1);
     await turn();
     expect(journal.read().detail?.data?.events).toEqual(events);
     journal.saw(8, [12]);

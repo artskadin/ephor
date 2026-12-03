@@ -104,12 +104,13 @@ export function JournalView({
       : gap
         ? [
             ["Esc", "close"],
+            ["←→", "row"],
             ["q", "quit"],
           ]
         : detail
           ? [
               ["Esc", "close"],
-              ["←→", "incident"],
+              ["←→", detail.queue ? "incident" : "row"],
               ["↑↓", "scroll"],
               ["r", "new events"],
               ["q", "quit"],
@@ -260,9 +261,9 @@ export function JournalView({
       if (input === "q") onQuit();
       else if (key.escape) journal.back();
       else if (input === "r") journal.refresh();
+      else if ((detail || gap) && key.leftArrow) journal.moveCard(-1);
+      else if ((detail || gap) && key.rightArrow) journal.moveCard(1);
       else if (gap) return;
-      else if (detail && key.leftArrow) journal.nextIncident(-1);
-      else if (detail && key.rightArrow) journal.nextIncident(1);
       else if (canOpenTimelineHelp && input === "h") journal.openTimelineHelp();
       else if (!detail && input === "g") journal.filterGaps();
       else if (!detail && key.return) journal.openSelected();

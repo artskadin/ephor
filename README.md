@@ -34,6 +34,7 @@ ephor --version
 
 The npm package is **`ephorate`**; the command is **`ephor`**. The npm
 package named `ephor` belongs to a different project.
+Use `ephor --version` to confirm which version you're running.
 
 - If PowerShell blocks a `.ps1` launcher, use `npm.cmd`, `pnpm.cmd` and
   `ephor.cmd` in place of `npm`, `pnpm` and `ephor`.
@@ -178,6 +179,8 @@ If `serve` and `watch` already work on your computer, **keep the working
 `config.yaml`**. On a new bastion, Ephor can copy it for you. Only the
 collector moves; you still run `watch` on your computer.
 
+Already running on a bastion? [Add or edit nodes](#d-add-or-edit-nodes-after-the-move).
+
 The steps below use the default config location and API port. If you
 set `EPHOR_CONFIG` on your computer, use the same setting for
 `init --remote`, `check` and `watch`: the client reads `cli.yaml` next to
@@ -188,24 +191,26 @@ or token.
 
 ### Why use a bastion?
 
-A bastion is a server you can log into over SSH. Leave `serve` there so
-checks continue while your computer sleeps. The same server can also
-give you another administrative route: if direct SSH from your computer
-to a VPN node is unreliable, `ProxyJump` can route it through the bastion,
-provided the bastion can reach the node. If direct SSH works, you don't
-have to change it. You can restrict SSH on the VPN nodes to the bastion
-while leaving the public VPN ports reachable by clients. External
-reachability checks use neither SSH route.
+A bastion is a server you can log into with SSH. For basic monitoring,
+it runs `ephor serve` even when your computer is off. You don't have to
+change how you administer the VPN servers.
 
 ```text
-Your computer (watch) ── SSH tunnel ──▶ Bastion (serve, SQLite)
-                                              │
-                                        check-host API
-                                              ▼
-                                         Test points ── TCP / HTTPS ──▶ VPN nodes
-
-Optional management: your computer ── SSH via bastion ──▶ VPN nodes
+VIEW RESULTS     Your computer (watch) ──SSH──▶ Bastion (saved results)
+REQUEST A CHECK  Bastion (serve) ──HTTPS──▶ check-host
+TEST THE ENTRY   check-host points in selected countries ──TCP/HTTPS──▶ VPN node
 ```
+
+For example, you can close a Windows laptop at night. The bastion still
+asks check-host to run checks and saves the answers. In the morning `watch`
+reads the history over SSH. Your VPN users still connect to the same entry
+point; their traffic doesn't go through the bastion.
+
+**Optional, for administration:** if you can't reach a VPN node directly
+over SSH but the bastion can, use `ProxyJump` to log into that node through
+the bastion. If you also enable system metrics, the collector needs its
+own SSH access to the node. Neither is required for public TCP/HTTPS
+checks.
 
 Debian 12 and Ubuntu LTS are examples of Linux hosts for this setup.
 The relevant requirements are **Node.js 24+**, an SSH login and a
@@ -223,8 +228,16 @@ Run `ssh -V` first. If it's missing on Windows, enable the
 [OpenSSH Client](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse).
 Open `~/.ssh/config` on macOS/Linux or `%USERPROFILE%\.ssh\config` on
 Windows. Create the `.ssh` directory and the file if needed. The file
-is named `config`, with no `.txt` extension. Add a block without
-replacing your other SSH entries:
+is named `config`, with no `.txt` extension. In PowerShell, you can
+open it in Notepad like this:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.ssh" | Out-Null
+notepad "$env:USERPROFILE\.ssh\config"
+```
+
+If Notepad asks how to save a new file, choose **All files** and name
+it `config`. Add a block without replacing your other SSH entries:
 
 ```sshconfig
 Host bastion
@@ -243,7 +256,8 @@ provider's console. Keep the private key on your computer.
 
 On your computer, run `ssh bastion`. On the first connection, confirm
 the host key fingerprint against a trusted source, such as the
-provider's console. For optional management through the bastion, a
+provider's console. Type `exit` to return to your computer's terminal.
+For optional management through the bastion, a
 separate local alias can use `ProxyJump bastion`:
 
 ```sshconfig
@@ -262,25 +276,32 @@ system metrics.
 1. **On your computer**, run `ephor --version`. Then use `ssh bastion`
    to enter the server.
 2. **On the bastion**, check `node --version` and install the Ephor
-   version printed on your computer. If it was `0.9.0`, run:
+   version printed on your computer. For example, if it was `0.9.1`, run:
 
    ```sh
-   npm install --global ephorate@0.9.0
+   npm install --global ephorate@0.9.1
    ephor --version
    exit
    ```
 
-3. **Back on your computer**, verify that SSH can run the command without
-   an interactive prompt. If you unlock a passphrase-protected key with
-   `ssh-agent`, use the terminal where that key is available:
+3. **Back on your computer**, verify that Ephor will be able to log in
+   unattended. This command prints the version **on the bastion** and
+   exits. It doesn't open a shell or change the server config:
 
    ```sh
    ssh -o BatchMode=yes -o ControlPath=none bastion ephor --version
    ```
 
-   Expect the same version. If `ephor` works inside an SSH session but
-   this command says it wasn't found, make Node.js and Ephor available
-   on the bastion's `PATH` for non-interactive SSH commands.
+   `bastion` uses the address, username, port and key from your SSH
+   alias. `BatchMode=yes` forbids password/passphrase prompts;
+   `ControlPath=none` tests a new connection instead of reusing an old
+   one. For daily interactive access, `ssh bastion` is enough.
+
+   Expect the same version as on your computer. If your key has a
+   passphrase, use the terminal where it is unlocked in `ssh-agent`.
+   If `ephor` works inside an SSH session but isn't found here, make
+   Node.js and Ephor available on the bastion's `PATH` for non-interactive
+   SSH commands.
 
 4. **Still on your computer**, use the
    [reachability-only config](#1-check-one-server-from-your-computer)
@@ -336,16 +357,79 @@ ephor watch
 ```
 
 Use the name from your YAML in place of `my_vps_node`. A manual `check`
-can run once over SSH even without a running collector. To confirm
+can run once over SSH even without a running collector. If the collector
+uses a non-default config, run `config explain --config` with its exact
+path on the bastion. To confirm
 scheduled monitoring, log out of the bastion, close `watch` and wait for
 the next scheduled check. Reopen `watch` and look for a measurement made
 while you were away. Once you see it, stop the old local `serve` with
 **Ctrl+C** in its terminal so it doesn't run duplicate checks.
 
-From then on, edit `config.yaml` **on the bastion** and apply changes
-with `systemctl --user restart ephor`. The laptop YAML is still there,
-but the remote collector doesn't read it. The move copies the
-configuration, not SQLite history. Existing incidents stay in the
+### D. Add or edit nodes after the move
+
+**The collector on the bastion reads the bastion's `config.yaml`.** The
+original file stays on your computer; changing it won't add a node to
+the remote collector. Your local `cli.yaml` tells `watch` where to connect.
+Running `init --remote` again doesn't upload updates to a populated
+remote config.
+
+The simplest route is to run `ssh bastion` from your computer, edit
+`~/.config/ephor/config.yaml` **on the bastion** with an editor there
+and add the server under `nodes`. If the path printed during setup
+differs, use that path both when editing and validating the config.
+On the bastion, validate it before restarting the service:
+
+```sh
+ephor config explain --config "$HOME/.config/ephor/config.yaml" &&
+systemctl --user restart ephor
+```
+
+If you prefer your local editor, you can download, edit and upload the
+working YAML. With the default path, run this **on your computer**
+(PowerShell on Windows or your shell on macOS/Linux), choosing a new
+local filename if `ephor-bastion.yaml` already exists:
+
+```sh
+scp bastion:.config/ephor/config.yaml ./ephor-bastion.yaml
+```
+
+Edit `ephor-bastion.yaml` locally, then upload it using a **new draft
+name for each edit**. Proceed only if the upload succeeds. Use the same
+draft name when applying it on the bastion:
+
+```sh
+scp ./ephor-bastion.yaml bastion:ephor-config-01.yaml
+```
+
+```sh
+ssh bastion
+```
+
+In the SSH session, validate the draft, back up the active config, and
+copy the draft to a temporary file next to the active one. If the copy
+succeeds, replace the config and restart the collector. Set `config`
+to the actual path if it differs from the default:
+
+```sh
+config="$HOME/.config/ephor/config.yaml"
+draft="$HOME/ephor-config-01.yaml"
+ephor config explain --config "$draft" &&
+test -f "$config" &&
+target="$(realpath "$config")" &&
+cp -p "$target" "$target.$(date +%Y%m%d-%H%M%S).bak" &&
+candidate="$(mktemp "$target.next.XXXXXXXX")" &&
+cp "$draft" "$candidate" &&
+mv "$candidate" "$target" &&
+systemctl --user restart ephor
+```
+
+This sequence stops at the first failure. Reopen `watch` on your
+computer and find the new node. It may show no measurement until its
+first check. If `serve` is managed without systemd, restart it using
+your process manager instead.
+
+The initial move copies the configuration, not SQLite history.
+Existing incidents stay in the
 old database (`~/.local/share/ephor/metrics.db` on macOS/Linux or
 `%LOCALAPPDATA%\ephor\metrics.db` on Windows by default). XDG settings
 and `storage.path` can change this. Keep `token` and `cli.yaml` private.

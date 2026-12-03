@@ -575,6 +575,74 @@ describe("watch Journal tab", () => {
     expect(terminal.journal.read().selectedKey).toBe("gap:42");
   });
 
+  it("moves from a collector gap to Data back and back without closing the cards", async () => {
+    const gap = gapEntry(journalGap(42, Date.UTC(2027, 0, 15, 13, 4)));
+    const event: IncidentEvent = {
+      id: 7,
+      observedAt: Date.UTC(2027, 0, 15, 12, 7) / 1000,
+      kind: "recovered",
+      assessment: {
+        state: "healthy",
+        evidence: { kind: "measurement", reason: "results_returned" },
+      },
+    };
+    const card = {
+      ...journalCard(42, event),
+      state: "recovered" as const,
+      endedAt: event.observedAt,
+      endReason: "recovery_observed" as const,
+      subject: {
+        kind: "measurement" as const,
+        nodeName: "gateway",
+        check: { kind: "probe" as const, probe: "system" },
+      },
+    };
+    const now = Date.UTC(2027, 0, 15, 14) / 1000;
+    const terminal = watching({
+      ids: [42],
+      events: [event],
+      collectorNow: () => now,
+      page: async () =>
+        journalPage({ from: now - 86_399, to: now + 1 }, [
+          gap,
+          incidentEntry(card),
+        ]),
+      incident: async () => ({ ...journalDetail(42, [event]), incident: card }),
+    });
+    terminal.stdin.write("\t");
+    await until(
+      () => terminal.shows("Gap ended") && terminal.shows("Data back"),
+    );
+    expect(terminal.lastFrame()).toMatch(
+      /13:04 Collector +observations +Gap ended/,
+    );
+    expect(terminal.lastFrame()).toMatch(/12:07 gateway +system.*Data back/);
+    terminal.stdin.write("\r");
+    await until(() => terminal.shows("Gap #42 · Collector / observations"));
+    expect(terminal.mark).not.toHaveBeenCalled();
+    expect(terminal.lastFrame()).toContain("1 unread");
+
+    terminal.stdin.write("\u001b[C");
+    await until(() => terminal.shows("Data back: results returned"));
+    await until(() => terminal.journal.read().unreadCount === 0);
+    expect(terminal.mark).toHaveBeenCalledExactlyOnceWith(42, event.id);
+    terminal.stdin.write("\u001b[D");
+    await until(() => terminal.shows("Gap #42 · Collector / observations"));
+    expect(terminal.journal.read().unreadCount).toBe(0);
+    expect(terminal.mark).toHaveBeenCalledTimes(1);
+    terminal.stdin.write("\u001b");
+    await until(() => !terminal.shows("Gap #42"));
+    expect(terminal.journal.read().selectedKey).toBe("gap:42");
+
+    terminal.stdin.write("\r");
+    await until(() => terminal.shows("Gap #42"));
+    terminal.stdin.write("\u001b[C");
+    await until(() => terminal.shows("Data back: results returned"));
+    terminal.stdin.write("\u001b");
+    await until(() => !terminal.shows("Data back: results returned"));
+    expect(terminal.journal.read().selectedKey).toBe("incident:42");
+  });
+
   it("preserves date, subject and critical fact in a narrow table", async () => {
     const terminal = watching({ columns: 40 });
     terminal.stdin.write("\t");
@@ -1092,7 +1160,7 @@ describe("watch Journal tab", () => {
     expect(terminal.pages).not.toHaveBeenCalled();
   });
 
-  it("navigates between incident cards over a gap and returns to the last row", async () => {
+  it("opens the intervening gap between two incident cards", async () => {
     const terminal = watching({
       page: async () =>
         journalPage({}, [
@@ -1110,6 +1178,8 @@ describe("watch Journal tab", () => {
     await until(() => terminal.shows("Gap ended"));
     terminal.stdin.write("\r");
     await until(() => terminal.shows("#42 · gateway"));
+    terminal.stdin.write("\u001b[C");
+    await until(() => terminal.shows("Gap #42 · Collector / observations"));
     terminal.stdin.write("\u001b[C");
     await until(() => terminal.shows("#40 · gateway"));
     terminal.stdin.write("\u001b");

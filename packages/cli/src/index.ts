@@ -29,6 +29,7 @@ exitQuietlyOnClosedPipe(process.stderr);
 // A command that runs to its end has done its job; anything else is thrown.
 const program = new Command("ephor")
   .description("Monitoring for self-hosted VPN nodes")
+  .version(VERSION, "-v", "alias for --version")
   .version(VERSION)
   // Commander would exit 1 on a bad option; the contract has no 1.
   .exitOverride();
