@@ -8,6 +8,7 @@ import {
   type Mark,
   MIXED_GAP,
   OBSERVATIONS,
+  PROBLEMS_LABEL,
 } from "./journal-timeline";
 import { terminalStyle } from "./terminal-style";
 import { WatchActions, watchActionLines } from "./watch-actions";
@@ -47,7 +48,11 @@ const HELP: readonly HelpRow[] = [
     text: "Read one column at a time. Both rows describe the same UTC interval.",
   },
   { text: "" },
-  example("Incidents", INCIDENTS.critical, "A critical problem was measured."),
+  example(
+    PROBLEMS_LABEL,
+    INCIDENTS.critical,
+    "A critical problem was measured.",
+  ),
   example(
     "Observations",
     OBSERVATIONS.full,
@@ -55,7 +60,7 @@ const HELP: readonly HelpRow[] = [
   ),
   { text: "" },
   example(
-    "Incidents",
+    PROBLEMS_LABEL,
     INCIDENTS.none,
     "No warning or critical result was recorded.",
   ),
@@ -65,11 +70,12 @@ const HELP: readonly HelpRow[] = [
     "No results were confirmed. Health is unknown.",
   ),
   { text: "" },
-  { heading: true, text: "Incidents — what did the checks find?" },
+  { heading: true, text: `${PROBLEMS_LABEL} — what did the checks find?` },
+  { text: "Measurement errors appear in the journal, not on this track." },
   ...legendRows([
     [
       INCIDENTS.none,
-      "No recorded breach",
+      "No measured problem",
       "No warning or critical result was recorded.",
     ],
     [

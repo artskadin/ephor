@@ -15,7 +15,6 @@ const STATES = {
 const EVENTS = {
   opened: "Opened",
   changed: "Changed",
-  recovered: "Recovered",
   measurement_lost: "Measurement lost",
   measurement_resumed: "Measurement resumed",
   observation_stopped: "Observation stopped",
@@ -23,7 +22,11 @@ const EVENTS = {
 
 export function journalState(
   state: IncidentDetailResponse["incident"]["state"],
+  subject: IncidentSubject,
 ): string {
+  if (subject.kind === "measurement" && state !== "observation_stopped") {
+    return state === "recovered" ? "Data back" : "No data";
+  }
   return STATES[state];
 }
 
@@ -99,7 +102,11 @@ export function journalEventText(
   subject: IncidentSubject,
   includeKind = true,
 ): string {
-  const label = includeKind ? `${EVENTS[event.kind]}: ` : "";
+  const eventLabel =
+    event.kind === "recovered"
+      ? journalState(event.kind, subject)
+      : EVENTS[event.kind];
+  const label = includeKind ? `${eventLabel}: ` : "";
   if (event.kind === "observation_stopped") {
     return `${label}${event.reason === "rule_changed" ? "observation rule changed" : "check no longer monitored"}`;
   }

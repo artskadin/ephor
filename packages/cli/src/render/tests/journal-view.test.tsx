@@ -204,7 +204,7 @@ describe("watch Journal tab", () => {
     terminal.rerender(terminal.screen(24, 80));
     await until(() => terminal.shows("mixed with gap"));
     const lines = terminal.lastFrame()?.split("\n") ?? [];
-    const incidents = lines.find((line) => line.startsWith("Incidents"));
+    const problems = lines.find((line) => line.startsWith("Problems"));
     const observations = lines.find((line) => line.startsWith("Observations"));
     const timelineHeading = lines.findIndex((line) =>
       line.startsWith("Timeline"),
@@ -213,8 +213,11 @@ describe("watch Journal tab", () => {
     expect(lines[timelineHeading + 1]?.slice(11, 16)).toBe("12-16");
     const labels = lines[timelineHeading + 1]?.slice(13);
     const ruler = lines[timelineHeading + 2]?.slice(13);
-    expect(incidents?.slice(13)).toBe(`!▲${"─".repeat(58)}`);
+    expect(problems?.slice(13)).toBe(`!▲${"─".repeat(58)}`);
     expect(observations?.slice(13)).toBe(`▓━·${"?".repeat(57)}`);
+    expect(lines).toContain(
+      "─ no measured problem ▲ warning ! critical · Measurement errors excluded",
+    );
     expect(range).toMatch(
       /2026-12-\d\d.*2027-01-15 08:00:01 UTC · 12h per symbol/,
     );
@@ -304,10 +307,10 @@ describe("watch Journal tab", () => {
       "",
       "Read one column at a time. Both rows describe the same UTC interval.",
       "",
-      "  Incidents    !    A critical problem was measured.",
+      "  Problems     !    A critical problem was measured.",
       "  Observations ━    All expected checks returned complete results.",
       "",
-      "  Incidents    ─    No warning or critical result was recorded.",
+      "  Problems     ─    No warning or critical result was recorded.",
       "  Observations ░    No results were confirmed. Health is unknown.",
       "",
     ]);
@@ -325,7 +328,7 @@ describe("watch Journal tab", () => {
     await until(() => terminal.shows("Between ticks"));
     const expanded = helpRows();
     for (const prefix of [
-      "─  No recorded breach",
+      "─  No measured problem",
       "▲  Warning",
       "!  Critical",
       "━  Full",
@@ -659,7 +662,7 @@ describe("watch Journal tab", () => {
     expect(text).toContain(subject.endpoint.destination);
   });
 
-  it("distinguishes entry recovery from resumed measurements in plain narrow rows", async () => {
+  it("distinguishes entry recovery from resumed measurements in rows and cards", async () => {
     const now = Date.UTC(2027, 0, 1, 1) / 1000;
     const endpoint = {
       name: "vpn-entry",
@@ -688,11 +691,51 @@ describe("watch Journal tab", () => {
       endedAt: now - 60,
       endReason: "recovery_observed" as const,
     };
+    const measurement = {
+      ...journalCard(41, measured),
+      ...end,
+      subject: {
+        kind: "measurement" as const,
+        nodeName: "prague-02",
+        check: { kind: "endpoint" as const, endpoint, targets: ["ru"] },
+      },
+    };
+    const missing: IncidentEvent = {
+      id: 45,
+      kind: "opened",
+      observedAt: now - 30,
+      assessment: {
+        state: "breached",
+        severity: "warn",
+        evidence: {
+          kind: "measurement",
+          reason: "endpoint_attempt_failed",
+          detail: "invalid provider result",
+        },
+      },
+    };
     const terminal = watching({
       columns: 40,
       collectorNow: () => now,
+      chart: async (query) =>
+        journalTimelineOf(query, [
+          {
+            observations: "partial",
+            expectedSlots: 2,
+            measuredSlots: 1,
+            fullSlots: 1,
+          },
+        ]),
+      incident: async () => ({
+        ...journalDetail(measurement.id, [measured]),
+        incident: measurement,
+      }),
       page: async () =>
         journalPage({ from: now - 86_399, to: now + 1 }, [
+          incidentEntry({
+            ...journalCard(43, missing),
+            subject: measurement.subject,
+          }),
           incidentEntry({
             ...journalCard(42, recovered),
             ...end,
@@ -703,22 +746,33 @@ describe("watch Journal tab", () => {
               targets: ["ru"],
             },
           }),
-          incidentEntry({
-            ...journalCard(41, measured),
-            ...end,
-            subject: {
-              kind: "measurement",
-              nodeName: "prague-02",
-              check: { kind: "endpoint", endpoint, targets: ["ru"] },
-            },
-          }),
+          incidentEntry(measurement),
         ]),
     });
     terminal.stdin.write("\t");
     await until(() => terminal.shows("Data back"));
     expect(terminal.lastFrame()).toMatch(/prague-02 +Entry ok/);
     expect(terminal.lastFrame()).toMatch(/prague-02 +Data back/);
+    expect(terminal.lastFrame()).toMatch(/prague-02 +No data/);
     expect(terminal.mark).not.toHaveBeenCalled();
+
+    terminal.rerender(terminal.screen(24, 60));
+    await until(() => terminal.shows("No data: invalid"));
+    terminal.rerender(terminal.screen(24, 100));
+    await until(() => terminal.shows("Measurement errors excluded"));
+    expect(terminal.lastFrame()).toMatch(/^Problems +─{48}$/m);
+    expect(terminal.lastFrame()).toMatch(/^Observations ▒/m);
+    expect(terminal.lastFrame()).toMatch(/vpn-entry +Recovered +ok/);
+    expect(terminal.lastFrame()).toMatch(/vpn-entry… +Data back/);
+    expect(terminal.lastFrame()).toMatch(/vpn-entry… +No data/);
+    terminal.stdin.write("j");
+    await until(() => terminal.journal.read().selectedKey === "incident:42");
+    terminal.stdin.write("j");
+    await until(() => terminal.journal.read().selectedKey === "incident:41");
+    terminal.stdin.write("\r");
+    await until(() => terminal.shows("vpn-entry measurement · Data back"));
+    expect(terminal.lastFrame()).toContain("Data back: results returned");
+    expect(terminal.lastFrame()).not.toContain("Recovered: results returned");
   });
 
   it("scrolls through a long HTTPS address before the first event without hiding Escape", async () => {

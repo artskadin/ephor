@@ -36,6 +36,7 @@ interface RowText {
 }
 
 const MARKERS = 4;
+const MIN_FACT_WIDTH = 8;
 const HEADINGS = [
   "UPDATED",
   "SCOPE",
@@ -172,11 +173,19 @@ function narrowObservation(
   fact: string,
   width: number,
 ): string {
-  if (entry.kind === "gap" && stringWidth(fact) > width)
-    return `Gap ${gapDuration(entry.gap)}`;
+  if (entry.kind === "gap") {
+    return stringWidth(fact) > width ? `Gap ${gapDuration(entry.gap)}` : fact;
+  }
   if (row.label === "Measurement resumed") {
     const resumed = `Resumed ${fact}`;
     return stringWidth(resumed) <= width ? resumed : `R:${fact}`;
+  }
+  if (
+    entry.incident.subject.kind === "measurement" &&
+    entry.incident.state === "open" &&
+    stringWidth(fact) + 2 + MIN_FACT_WIDTH <= width
+  ) {
+    return `${fact}: ${row.fact}`;
   }
   return fact;
 }
@@ -203,7 +212,7 @@ function rowText(entry: JournalEntry): RowText {
   const row: RowText = {
     scope: terminalText(subject.nodeName),
     check: journalCheck(subject),
-    state: journalState(state),
+    state: journalState(state, subject),
     fact: journalEventText(lastEvent, subject, false),
     unread,
   };
@@ -214,7 +223,6 @@ function rowText(entry: JournalEntry): RowText {
     const { evidence } = lastEvent.assessment;
     if (evidence.kind === "network")
       row.compactFact = evidence.verdict === "ok" ? "Entry ok" : "Target ok";
-    if (subject.kind === "measurement") row.compactFact = "Data back";
   }
   if (lastEvent.kind === "measurement_lost") row.label = "Measurement lost";
   if (lastEvent.kind === "measurement_resumed")
@@ -238,7 +246,7 @@ function rowText(entry: JournalEntry): RowText {
 
 function observationLabel(row: RowText, width: number): string {
   if (row.label === undefined) return "";
-  if (row.label.length + 2 + 8 <= width) return `${row.label}: `;
+  if (row.label.length + 2 + MIN_FACT_WIDTH <= width) return `${row.label}: `;
   return row.label === "Measurement resumed" ? "Resumed " : "Measure lost: ";
 }
 

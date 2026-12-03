@@ -72,7 +72,7 @@ probes:
       control: [de]
 
 nodes:
-  - name: gateway
+  - name: my_vps_node
     host: 203.0.113.10
     endpoints:
       vpn: { tcp: 443 }
@@ -85,7 +85,7 @@ nodes:
   work. Results are separate per country. `control` is optional and gives
   you another country to compare with. Ephor selects the test points;
   a country code doesn't guarantee the provider has points there.
-- `gateway` and `vpn` are labels for the machine and this entry point.
+- `my_vps_node` and `vpn` are labels for the machine and this entry point.
   Ephor doesn't infer a VPN protocol from either name.
 
 Leave the `token` file next to the YAML. It lets the CLI talk to `serve`
@@ -94,17 +94,17 @@ and should stay private.
 Inspect the plan before sending a check:
 
 ```sh
-ephor config explain gateway
+ephor config explain my_vps_node
 ```
 
 This reads the collector YAML and prints the destination, schedule and
 countries without contacting the node or the provider. Then run one check:
 
 ```sh
-ephor check gateway --probe reachability
+ephor check my_vps_node --probe reachability
 ```
 
-Look for `gateway` in the output and check that the destination matches
+Look for `my_vps_node` in the output and check that the destination matches
 the VPN client's host and port. On a fresh local setup this runs once
 without saving history. If a collector is running, `check` asks it to
 run the probe and record the result. With a remote collector configured,
@@ -155,7 +155,7 @@ resets after a scheduled run without calling `check` again.
 If all nodes look healthy in the morning but Journal shows `2 unread`,
 press **Tab** to see what happened overnight and **Enter** to open a row.
 **p** changes the period (`24h`, `7d`, or `30d`), **n** filters by node name,
-and **i** opens unread incidents from Nodes. On the timeline, **Incidents**
+and **i** opens unread incidents from Nodes. On the timeline, **Problems**
 shows measured problems and **Observations** shows how much was measured.
 A collector gap means there was a break in recorded collector activity;
 it tells you nothing about whether the VPN was reachable at the time.
@@ -174,62 +174,183 @@ sounds. The journal is written even without notifications.
 
 ## 3. Move the collector to an always-on machine
 
-A **bastion** in this guide is a server you can SSH into and leave running.
-It can run the collector even if the monitored VPN servers don't accept
-SSH from it. For reachability, the bastion only needs to reach the
-provider's API; the external test points connect to your public entries.
-On Windows, check that `ssh -V` works before setting up the remote viewer.
-Enable the OpenSSH Client if it's missing.
+If `serve` and `watch` already work on your computer, **keep the working
+`config.yaml`**. On a new bastion, Ephor can copy it for you. Only the
+collector moves; you still run `watch` on your computer.
 
-1. **On the bastion:** install the same Ephor version, run `ephor init`,
-   and put your inventory in its `config.yaml`. `ephor config explain`
-   and `ephor check` on the bastion let you verify it before installing a
-   service. The inventory and SQLite history belong on the collector.
-2. **On your computer:** connect once with `ssh bastion`. If SSH asks
-   you to trust a new host key, compare its fingerprint with a trusted
-   source, such as the bastion's console. Then leave that SSH session.
-   Keep Ephor's API bound to loopback: the desktop client reaches it
-   through an SSH tunnel.
+The steps below use the default config location and API port. If you
+set `EPHOR_CONFIG` on your computer, use the same setting for
+`init --remote`, `check` and `watch`: the client reads `cli.yaml` next to
+that YAML. The bastion resolves its config location separately.
+Clear any `EPHOR_API_URL` or `EPHOR_TOKEN` overrides from an earlier
+setup unless you intend to use them; they override the new connection
+or token.
 
-   For the first setup, use the reachability-only config from step 1,
-   with no `ssh` entries on the nodes. If the bastion has nodes with
-   SSH configured, `init --remote` also takes the alias list **from the
-   bastion** and uses your existing SSH access to add the bastion's key
-   to those accounts. That key can run commands as each account. Only
-   use that automation with a trusted bastion and after verifying the
-   list and what each alias resolves to on your computer.
+### Why use a bastion?
 
-   On a Linux bastion with systemd, stop any foreground `ephor serve`
-   you started for testing: `init --remote` installs and starts a
-   systemd user service. Then, **on your computer**, verify that a fresh
-   SSH connection can run Ephor without an interactive prompt and
-   connect the viewer:
+A bastion is a server you can log into over SSH. Leave `serve` there so
+checks continue while your computer sleeps. The same server can also
+give you another administrative route: if direct SSH from your computer
+to a VPN node is unreliable, `ProxyJump` can route it through the bastion,
+provided the bastion can reach the node. If direct SSH works, you don't
+have to change it. You can restrict SSH on the VPN nodes to the bastion
+while leaving the public VPN ports reachable by clients. External
+reachability checks use neither SSH route.
+
+```text
+Your computer (watch) ── SSH tunnel ──▶ Bastion (serve, SQLite)
+                                              │
+                                        check-host API
+                                              ▼
+                                         Test points ── TCP / HTTPS ──▶ VPN nodes
+
+Optional management: your computer ── SSH via bastion ──▶ VPN nodes
+```
+
+Debian 12 and Ubuntu LTS are examples of Linux hosts for this setup.
+The relevant requirements are **Node.js 24+**, an SSH login and a
+**systemd user manager** for automatic startup. On Debian 12, don't
+assume `apt install nodejs` supplies Node.js 24: check `node --version`
+on the bastion and use a [Node.js installation method](https://nodejs.org/en/download)
+that provides a supported version. `systemctl --user show-environment`
+should succeed under the account that will run Ephor. On a Linux host
+without a systemd user manager, keep `ephor serve` running with your own
+process manager.
+
+### A. Set up `ssh bastion` on your computer
+
+Run `ssh -V` first. If it's missing on Windows, enable the
+[OpenSSH Client](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse).
+Open `~/.ssh/config` on macOS/Linux or `%USERPROFILE%\.ssh\config` on
+Windows. Create the `.ssh` directory and the file if needed. The file
+is named `config`, with no `.txt` extension. Add a block without
+replacing your other SSH entries:
+
+```sshconfig
+Host bastion
+    HostName 198.51.100.20
+    User monitor
+    Port 22
+```
+
+Replace `198.51.100.20`, `monitor` and `22` with your bastion's address,
+SSH username and port. `Host bastion` is the nickname you type. If the
+account uses a non-default key, add an `IdentityFile` line pointing to
+that key on your computer. An alias doesn't grant access: the remote
+account needs to accept your key. If you have only password access,
+add your **public** key to that account, for example through your VPS
+provider's console. Keep the private key on your computer.
+
+On your computer, run `ssh bastion`. On the first connection, confirm
+the host key fingerprint against a trusted source, such as the
+provider's console. For optional management through the bastion, a
+separate local alias can use `ProxyJump bastion`:
+
+```sshconfig
+Host my-vps-via-bastion
+    HostName 203.0.113.10
+    User monitor
+    ProxyJump bastion
+```
+
+This second block is for `ssh my-vps-via-bastion` **from your computer**. A
+collector that already runs on the bastion uses its own SSH config for
+system metrics.
+
+### B. Install the same version and transfer the config
+
+1. **On your computer**, run `ephor --version`. Then use `ssh bastion`
+   to enter the server.
+2. **On the bastion**, check `node --version` and install the Ephor
+   version printed on your computer. If it was `0.9.0`, run:
+
+   ```sh
+   npm install --global ephorate@0.9.0
+   ephor --version
+   exit
+   ```
+
+3. **Back on your computer**, verify that SSH can run the command without
+   an interactive prompt. If you unlock a passphrase-protected key with
+   `ssh-agent`, use the terminal where that key is available:
 
    ```sh
    ssh -o BatchMode=yes -o ControlPath=none bastion ephor --version
-   ephor init --remote bastion
-   ephor watch
    ```
 
-   Replace `bastion` with your SSH alias or `user@host`. `init --remote`
-   writes a local `cli.yaml` with the remote address and API token.
-3. **On the bastion:** confirm `systemctl --user status ephor` shows an
-   active service. If installation couldn't enable `linger`, the service
-   may stop when you log out or won't start at boot. After editing the
-   config, use `systemctl --user restart ephor`. If the bastion has no
-   systemd user manager, run `ephor serve` under a process manager there;
-   `init --remote` cannot keep it running for you.
-4. **Verify the move:** close the viewer, wait for a scheduled check, then open
-   `ephor status` or `ephor watch` again. The bastion should have a newer
-   measurement. Once it does, stop any `serve` still running on your own
-   computer with **Ctrl+C** in its terminal so it doesn't run duplicate checks.
+   Expect the same version. If `ephor` works inside an SSH session but
+   this command says it wasn't found, make Node.js and Ephor available
+   on the bastion's `PATH` for non-interactive SSH commands.
 
-The default database is `~/.local/share/ephor/metrics.db` on macOS/Linux
-or `%LOCALAPPDATA%\ephor\metrics.db` on Windows. XDG settings and
-`storage.path` can change this. Moving only the YAML starts a new history
-on the new collector; it does not transfer the SQLite database. Keep
-`token` and `cli.yaml` private. `ephor service uninstall` stops and removes
-the Linux service without deleting its config or database.
+4. **Still on your computer**, use the
+   [reachability-only config](#1-check-one-server-from-your-computer)
+   for this walkthrough. Check the config that will be used before
+   running the command: your local YAML on a fresh bastion, or the
+   bastion's existing YAML if it already lists nodes. Neither needs
+   `ssh` entries on the VPN nodes for reachability. If the config has
+   those entries, `init --remote` can use your existing SSH access to
+   install the bastion's key in those accounts. That key can run
+   commands as the account. Use this automation only with a trusted
+   bastion and after verifying where the listed aliases point on your
+   computer with `ssh -G <alias>`.
+
+   If you started a foreground `serve` on the systemd bastion for
+   testing, stop it before letting the user service take over. Then
+   run this **on your computer**:
+
+   ```sh
+   ephor init --remote bastion
+   ```
+
+   **On a fresh bastion**, the command creates its config and token,
+   copies your local `config.yaml` when the remote config has no nodes,
+   and starts a user service on Linux with systemd. The terminal prints
+   `copied …` and the remote config path. **If the bastion already has
+   nodes configured**, Ephor keeps its config and prints `kept …`.
+   Review that config on the bastion; running `init --remote` again
+   doesn't sync changes.
+
+   It also creates a local `cli.yaml` with the bastion alias and its
+   API token. Clients now use an SSH tunnel to reach the loopback API;
+   there's no need to open the API port on the bastion. The bastion's
+   SSH server must allow TCP forwarding for the tunnel (and for
+   `ProxyJump` if you use it). If the copied YAML changes `api.port` and
+   the client can't connect, rerun `ephor init --remote bastion` to
+   refresh the saved port. It will keep the populated remote YAML.
+
+### C. Confirm the move
+
+**On a systemd bastion**, `systemctl --user status ephor` should show an
+active service. Check the `linger` result printed by the installer:
+without it, the service may stop at logout or fail to start at boot.
+If you don't have a systemd user manager, start `ephor serve` with your
+own process manager once the config has been copied.
+
+**On your computer**, inspect the copied YAML, take one measurement, then
+reopen `watch`:
+
+```sh
+ssh bastion ephor config explain my_vps_node
+ephor check my_vps_node --probe reachability
+ephor watch
+```
+
+Use the name from your YAML in place of `my_vps_node`. A manual `check`
+can run once over SSH even without a running collector. To confirm
+scheduled monitoring, log out of the bastion, close `watch` and wait for
+the next scheduled check. Reopen `watch` and look for a measurement made
+while you were away. Once you see it, stop the old local `serve` with
+**Ctrl+C** in its terminal so it doesn't run duplicate checks.
+
+From then on, edit `config.yaml` **on the bastion** and apply changes
+with `systemctl --user restart ephor`. The laptop YAML is still there,
+but the remote collector doesn't read it. The move copies the
+configuration, not SQLite history. Existing incidents stay in the
+old database (`~/.local/share/ephor/metrics.db` on macOS/Linux or
+`%LOCALAPPDATA%\ephor\metrics.db` on Windows by default). XDG settings
+and `storage.path` can change this. Keep `token` and `cli.yaml` private.
+`ephor service uninstall` removes the Linux service without deleting
+its config or database.
 
 ## 4. Add system metrics or another public entry
 
@@ -239,7 +360,7 @@ First check SSH from the machine that runs `serve`, using the same account
 that runs it:
 
 ```sh
-ssh -o BatchMode=yes gateway-admin true
+ssh -o BatchMode=yes my-vps-admin true
 ```
 
 An SSH alias is a `Host` entry in that machine's SSH config. It can point
@@ -247,10 +368,10 @@ to a different address, use a custom SSH port or go through a jump host.
 Use a dedicated, unprivileged login on a Linux node with Bash and system
 tools such as `df` and `ss`. Ephor can read load, memory, disk, TCP listeners
 and passive interface traffic. Preserve the public `host` and `endpoints`
-and add the following to the `gateway` node:
+and add the following to the `my_vps_node` node:
 
 ```yaml
-ssh: gateway-admin
+ssh: my-vps-admin
 probes:
   system:
     interval: 1m
@@ -261,14 +382,14 @@ thresholds:
 ```
 
 Restart `serve` after changing the YAML, then use
-`ephor check gateway --probe system`. If `serve` runs as a service, check
+`ephor check my_vps_node --probe system`. If `serve` runs as a service, check
 through that running collector: an SSH key unlocked in your terminal may
 not be available to the service. No Ephor installation is needed on the
 monitored machine, and a failed SSH login doesn't mean the public VPN
 port is unreachable. To observe the Linux machine running `serve` itself,
 use `local: true` instead of `ssh`. It reads Linux metrics only.
 
-If you use `ephor setup-access gateway` to provision the bastion's key
+If you use `ephor setup-access my_vps_node` to provision the bastion's key
 from your computer, configure the node with an alias known on your
 computer and verify the destination first. The helper does not copy
 `ProxyJump` routes: it expects the bastion to reach that SSH destination
@@ -284,16 +405,28 @@ that Ephor will list without probing:
 ```yaml
 endpoints:
   vpn: { tcp: 8443 }
-  site: { https: "https://vpn.example.com/" }
+  site: { https: "https://status.example.com/" }
   wireguard: { udp: 51820 }
 ```
 
-`tcp` and `udp` use the node's `host`; `https` uses its own public URL.
-Use a URL you intend to check publicly; Ephor sends the destination to the
-external provider. The optional `ports` setting compares expected **local
-TCP listeners on non-loopback addresses** against the system probe. It
-does not choose the public endpoints or tell you what the firewall
-allows. You can omit it.
+| Check | What a success tells you |
+|---|---|
+| `vpn: { tcp: 8443 }` | A point connected to the node's `host` on TCP port `8443`. Ephor didn't speak the VPN protocol or ask for a web page. Use this for a direct TCP VPN entry. |
+| `site: { https: "https://status.example.com/" }` | Check-host made an HTTPS request to that URL and reported success. Use this for a public website or public page you want to monitor separately. |
+
+For example, the website's TCP port can be open while the requested
+URL returns `404`. The [provider's API](https://check-host.net/about/api)
+documents `404` as a failed HTTP check and shows `301` as a success.
+Ephor uses the provider's result: it doesn't require a specific status
+code, verify the page contents or check certificate expiry. Behind a
+CDN, the result concerns the public URL and may come from an edge or
+cache; it doesn't prove the original VPS or its VPN is healthy. A site
+check is optional if all you want to monitor is the VPN entry.
+
+The HTTPS URL goes to the external provider. Use a public URL without
+tokens or other secrets. The optional `ports` setting audits **local
+TCP listeners on non-loopback addresses**; it doesn't select public
+endpoints or tell you what the firewall allows.
 See the [full config example](examples/config.example.yaml) and the
 [endpoint reference](docs/a4-endpoints.md).
 

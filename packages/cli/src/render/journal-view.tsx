@@ -70,7 +70,7 @@ export function JournalView({
     ? `Unread ${detail.queue.index + 1} of ${detail.queue.ids.length} · `
     : "";
   const heading = incident ? (
-    `${position}#${incident.id} · ${journalSubject(incident.subject)} · ${journalState(incident.state)}${incident.unread ? " · unread" : ""} · Live`
+    `${position}#${incident.id} · ${journalSubject(incident.subject)} · ${journalState(incident.state, incident.subject)}${incident.unread ? " · unread" : ""} · Live`
   ) : detail ? (
     `${position}Incident #${detail.id}`
   ) : gap ? (

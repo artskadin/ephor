@@ -88,10 +88,12 @@ This table requires a collector with [`GET /api/journal`](incident-journal-api.m
 bound, or the end of a gap. It is not the start of the problem or the
 last successful poll. The card opens live incident details, which may
 include changes after the current list window.
+`No data` and `Data back` mean a check could not measure and then
+could measure again. Neither describes a service outage or recovery.
 In compact rows `R:` identifies a resumed measurement still reporting
-the displayed result. `Data back` closes a measurement incident;
-`Entry ok` or `Target ok` reflects observed reachability, not VPN
-tunnel health. The card shows the original destination and event text.
+the displayed result. `Entry ok` or `Target ok` reflects observed
+reachability, not VPN tunnel health. The card shows the original
+destination and event text.
 
 ## Timeline
 
@@ -118,13 +120,15 @@ replacement.
 
 | Track | Symbols |
 | --- | --- |
-| Incidents | `─` no recorded breach, `▲` measured warning, `!` measured critical |
+| Problems | `─` no measured problem, `▲` measured warning, `!` measured critical |
 | Observations | `━` full coverage, `▒` partial, `░` gap, `▓` some observations during a cell with a collector gap, `?` unknown, `·` not monitored |
 
-`─` does not mean service was healthy. An open incident does not
-turn every later cell into a measured failure, and a collector gap
-does not identify when an endpoint failed. The symbols also work
-with `--plain`.
+`─` does not mean service was healthy. A check-host response Ephor
+cannot read can open a `No data` episode and leave a scheduled
+check without results on `Observations`, without a mark on `Problems`.
+An open incident doesn't turn every later cell into a measured failure.
+A collector gap doesn't identify when an endpoint failed. The symbols
+also work with `--plain`.
 
 For example, if four of five nodes report all their expected checks and
 the cell has no recorded collector gap, coverage is `▒` partial. If a

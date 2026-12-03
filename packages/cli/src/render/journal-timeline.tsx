@@ -13,6 +13,7 @@ import type { WatchPalette } from "./watch-theme";
 const LABEL_WIDTH = 12;
 export const TIMELINE_MIN_COLUMNS = 80;
 export const TIMELINE_ROWS = 8;
+export const PROBLEMS_LABEL = "Problems";
 
 export const INCIDENTS = {
   none: { symbol: "─", role: "muted" },
@@ -102,7 +103,7 @@ export function JournalTimelineChart({
         ))}
       </Text>
       <Text {...text} wrap="truncate">
-        {label("Incidents")}
+        {label(PROBLEMS_LABEL)}
         {data.buckets.map(({ from, incident }) => (
           <Text
             key={from}
@@ -130,9 +131,10 @@ export function JournalTimelineChart({
         })}
       </Text>
       <Text wrap="truncate">
-        {legendEntry(INCIDENTS.none, "no recorded breach")}{" "}
+        {legendEntry(INCIDENTS.none, "no measured problem")}{" "}
         {legendEntry(INCIDENTS.warn, "warning")}{" "}
         {legendEntry(INCIDENTS.critical, "critical")}
+        <Text {...muted}> · Measurement errors excluded</Text>
       </Text>
       <Text wrap="truncate">
         {legendEntry(OBSERVATIONS.full, "full")}{" "}
