@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { Bandwidth, Endpoints, Node, Port } from "../config/schema";
+import type { Logger } from "../logging/logger";
 import type { MetricPoint } from "./metrics";
 import type { ProbeOutcome } from "./probe";
 
@@ -11,6 +12,7 @@ export interface ProbeContext {
   /** The hoster's promise, when the config gives one. */
   bandwidth?: Bandwidth | undefined;
   executor?: CommandRunner | undefined;
+  logger?: Pick<Logger, "warn">;
   /** Every point of a run carries it: older ones read as dropped metrics. */
   startedAt: number;
   timeoutMs: number;

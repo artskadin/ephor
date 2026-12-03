@@ -145,14 +145,48 @@ describe("ApiClient journal", () => {
   });
 
   it("sends filters, event cursor and the explicit read boundary", async () => {
-    const event = journalEvent(103);
+    const event = {
+      ...journalEvent(103),
+      assessment: {
+        state: "breached" as const,
+        severity: "warn" as const,
+        evidence: {
+          kind: "network" as const,
+          verdict: "partial" as const,
+          countries: [
+            {
+              country: "ru",
+              role: "target" as const,
+              selected: 5,
+              reported: 4,
+              passed: 3,
+              invalid: 1,
+            },
+          ],
+        },
+      },
+    };
+    const subject = {
+      kind: "network" as const,
+      nodeName: "old-name",
+      endpoint: {
+        name: "vpn",
+        transport: "tcp" as const,
+        destination: "203.0.113.10:443",
+      },
+      targets: ["ru"],
+    };
     const incidentList = {
       from: 100,
       to: 200,
-      incidents: [journalCard(42, event)],
+      incidents: [{ ...journalCard(42, event), subject }],
       nextBeforeId: null,
     };
-    const incidentDetail = journalDetail(42, [event]);
+    const detail = journalDetail(42, [event]);
+    const incidentDetail = {
+      ...detail,
+      incident: { ...detail.incident, subject },
+    };
     const incidentRead = { readThroughEventId: 103, unread: true };
     const incidentUnread = { count: 2 };
     const incidentQueue = { count: 2, ids: [42, 40] };

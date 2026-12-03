@@ -1,4 +1,9 @@
-import type { HttpRequester, ProbeReading, Vantage } from "@ephorate/core";
+import {
+  createLogger,
+  type HttpRequester,
+  type ProbeReading,
+  type Vantage,
+} from "@ephorate/core";
 import { describe, expect, it } from "vitest";
 import { ReachabilityProbe } from "../../probes/reachability/reachability-probe";
 import { CheckHostProvider } from "../check-host-provider";
@@ -312,61 +317,148 @@ describe("probe", () => {
     expect(readingFor(readings, "de1").ok).toBe(true);
   });
 
-  it("fails the probe instead of publishing a verdict for an empty TCP result object", async () => {
-    const answerCheck = scriptFor({
-      "ru1.node.check-host.net": [{}],
-      "ru2.node.check-host.net": [{ time: 0.02 }],
-      "de1.node.check-host.net": [{ time: 0.03 }],
-    });
-    const { provider, requester } = providerWith((url) =>
-      url.endsWith("/nodes/hosts") ? NODES_RESPONSE : answerCheck(url),
-    );
-    const probe = new ReachabilityProbe({
-      createProvider: () => provider,
-      requesterFor: () => requester,
-    });
+  it.each([
+    { timeout: false, verdict: "unknown", passed: 2 },
+    { timeout: true, verdict: "partial", passed: 1 },
+  ])(
+    "keeps usable TCP answers and reports rejected points once ($verdict)",
+    async ({ timeout, verdict, passed }) => {
+      const answerCheck = scriptFor({
+        "ru1.node.check-host.net": [{}],
+        "ru2.node.check-host.net": [{ time: 0.02 }],
+        "ru3.node.check-host.net": [
+          timeout ? { error: "Connection timed out" } : { time: 0.03 },
+        ],
+        "ru4.node.check-host.net": [
+          { time: "https://provider.invalid/?token=test-secret" },
+        ],
+        "de1.node.check-host.net": [{ time: 0.03 }],
+        "pt1.node.check-host.net": [{ time: 0.04 }],
+      });
+      const nodes = {
+        ...NODES_RESPONSE.nodes,
+        "ru3.node.check-host.net":
+          NODES_RESPONSE.nodes["ru1.node.check-host.net"],
+        "ru4.node.check-host.net":
+          NODES_RESPONSE.nodes["ru1.node.check-host.net"],
+      };
+      const { provider, requester } = providerWith((url) =>
+        url.endsWith("/nodes/hosts") ? { nodes } : answerCheck(url),
+      );
+      const probe = new ReachabilityProbe({
+        createProvider: () => provider,
+        requesterFor: () => requester,
+      });
 
-    const outcome = await probe.run({
-      nodeName: "test-node",
-      host: TARGET.host,
-      endpoints: { vpn: { tcp: 443 } },
-      ports: [],
-      startedAt: 0,
-      timeoutMs: 1000,
-      intervalSeconds: 300,
-      settings: { regions: REGIONS },
-    });
+      const logs: string[] = [];
+      const logger = createLogger({
+        format: "json",
+        write: (line) => logs.push(line),
+      }).child({ node: "test-node" });
+      const outcome = await probe.run({
+        nodeName: "test-node",
+        logger,
+        host: TARGET.host,
+        endpoints: { vpn: { tcp: 443 } },
+        ports: [],
+        startedAt: 0,
+        timeoutMs: 1000,
+        intervalSeconds: 300,
+        settings: { regions: REGIONS },
+      });
 
-    expect(outcome).toMatchObject({
-      ok: false,
-      error: {
-        kind: "bad_response",
-        detail: "check-host.net returned an invalid TCP result",
-      },
-    });
-    expect(outcome).not.toHaveProperty("data");
-  });
+      expect(outcome).toMatchObject({
+        ok: true,
+        data: [
+          {
+            kind: "measured",
+            result: {
+              verdict,
+              regions: [
+                {
+                  decisive: {
+                    region: "ru",
+                    total: 4,
+                    reported: 2,
+                    invalid: 2,
+                    passed,
+                  },
+                },
+                { decisive: { region: "de", total: 1, passed: 1 } },
+                { decisive: { region: "pt", total: 1, passed: 1 } },
+              ],
+            },
+          },
+        ],
+      });
+      expect(logs).toHaveLength(1);
+      expect(JSON.parse(logs[0] ?? "")).toMatchObject({
+        level: "warn",
+        msg: "reachability measurement incomplete",
+        node: "test-node",
+        endpoint: "vpn",
+        method: "tcp",
+        countries: [
+          {
+            country: "ru",
+            selected: 4,
+            usable: 2,
+            invalid: 2,
+            rejected: [
+              {
+                point: "ru1.node.check-host.net",
+                reason: "missing_time_or_error",
+              },
+              { point: "ru4.node.check-host.net", reason: "time_not_number" },
+            ],
+          },
+        ],
+      });
+      expect(logs[0]).not.toMatch(/https:\/\/|test-secret/);
+    },
+  );
 
   it.each([
-    { shape: "an empty array", result: [] },
-    { shape: "a null time", result: [{ time: null }] },
-    { shape: "a numeric string", result: [{ time: "0.03" }] },
-    { shape: "a negative time", result: [{ time: -0.01 }] },
-    { shape: "a non-string error", result: [{ error: null }] },
-    { shape: "a blank error", result: [{ error: " " }] },
-  ])("rejects a TCP result with $shape", async ({ result }) => {
-    const { provider, requester } = providerWith(
-      scriptFor({ ru1: result, de1: [{ time: 0.03 }] }),
-    );
-
-    await expect(
-      provider.probe({
+    { result: {}, reason: "expected_array" },
+    { result: [], reason: "empty_array" },
+    { result: [null], reason: "invalid_entry" },
+    { result: [{ time: null }], reason: "time_not_number" },
+    { result: [{ time: "0.03" }], reason: "time_not_number" },
+    { result: [{ time: -0.01 }], reason: "invalid_time" },
+    { result: [{ error: null }], reason: "invalid_error" },
+    { result: [{ error: " " }], reason: "invalid_error" },
+  ])(
+    "marks an invalid TCP point as unobserved: $result",
+    async ({ result, reason }) => {
+      const { provider, requester } = providerWith(
+        scriptFor({ ru1: result, de1: [{ time: 0.03 }] }),
+      );
+      const readings = await provider.probe({
         target: TARGET,
         vantages: VANTAGES,
         requester,
-      }),
-    ).rejects.toThrow("check-host.net returned an invalid TCP result");
-  });
+      });
+
+      expect(readingFor(readings, "ru1")).toMatchObject({
+        ok: false,
+        observed: false,
+        invalidReason: reason,
+      });
+      expect(readingFor(readings, "de1").ok).toBe(true);
+    },
+  );
+
+  it.each([{ result: null }, { result: [] }, { result: "unavailable" }])(
+    "rejects a malformed result envelope: $result",
+    async ({ result }) => {
+      const { provider, requester } = providerWith((url) =>
+        url.includes("/check-result/") ? result : { request_id: "r" },
+      );
+      await expect(
+        provider.probe({ target: TARGET, vantages: VANTAGES, requester }),
+      ).rejects.toThrow("check-host.net returned an invalid result response");
+    },
+  );
 
   // http is a flat array whose first field is a numeric success flag.
   it("reads the numeric flag of an http result", async () => {
@@ -402,23 +494,30 @@ describe("probe", () => {
 
   // A vantage that never reported is not the same as one that reported a
   // failure, and the verdict must not count it as evidence either way.
-  it("marks a vantage missing from the response as no response", async () => {
-    const { provider, requester } = providerWith(
-      scriptFor({ ru1: [{ time: 0.01 }], de1: null }),
-    );
+  it.each([null, undefined])(
+    "marks a missing or null TCP answer as unobserved, not invalid (%j)",
+    async (result) => {
+      const { provider, requester } = providerWith(
+        scriptFor({
+          ru1: [{ time: 0.01 }],
+          ...(result === undefined ? {} : { de1: result }),
+        }),
+      );
 
-    const readings = await provider.probe({
-      target: TARGET,
-      vantages: VANTAGES,
-      requester,
-    });
+      const readings = await provider.probe({
+        target: TARGET,
+        vantages: VANTAGES,
+        requester,
+      });
 
-    expect(readingFor(readings, "de1")).toMatchObject({
-      ok: false,
-      observed: false,
-      error: "no response",
-    });
-  });
+      expect(readingFor(readings, "de1")).toMatchObject({
+        ok: false,
+        observed: false,
+        error: "no response",
+      });
+      expect(readingFor(readings, "de1")).not.toHaveProperty("invalidReason");
+    },
+  );
 
   // The service drops a vantage point it cannot use and says so in the start
   // response. Waiting for a result it will never send would burn the whole

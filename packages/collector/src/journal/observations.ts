@@ -391,6 +391,7 @@ function countriesIn(point: MetricPoint): CountryEvidence[] {
       total,
       passed,
       reported = total,
+      invalid,
     } = region;
     if (
       typeof country !== "string" ||
@@ -408,6 +409,12 @@ function countriesIn(point: MetricPoint): CountryEvidence[] {
         selected: total,
         reported,
         passed,
+        ...(typeof invalid === "number" &&
+        Number.isSafeInteger(invalid) &&
+        invalid > 0 &&
+        invalid <= total - reported
+          ? { invalid }
+          : {}),
         ...(Array.isArray(ids) && ids.every((id) => typeof id === "string")
           ? { reportingPoints: [...ids].sort() }
           : {}),

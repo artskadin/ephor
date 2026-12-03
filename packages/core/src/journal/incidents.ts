@@ -59,8 +59,11 @@ export interface CountryEvidence {
   country: string;
   role: "target" | "control";
   selected: number;
+  /** Points with a usable observation, excluding rejected responses. */
   reported: number;
   passed: number;
+  /** Selected points whose answers were rejected. Omitted in earlier evidence. */
+  invalid?: number;
   /** Only compare counts as a change when the reporting points are comparable. */
   reportingPoints?: readonly string[];
 }

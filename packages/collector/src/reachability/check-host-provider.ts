@@ -47,7 +47,7 @@ interface CheckStartResponse {
   nodes?: Record<string, unknown>;
 }
 
-type CheckResultResponse = Record<string, unknown[] | null>;
+type CheckResultResponse = Record<string, unknown>;
 
 export class CheckHostProvider implements ReachabilityProvider {
   readonly id = "check-host.net";
@@ -128,7 +128,8 @@ export class CheckHostProvider implements ReachabilityProvider {
       toReading(
         vantage,
         method,
-        start.nodes === undefined || Object.hasOwn(start.nodes, vantage.id)
+        Object.hasOwn(raw, vantage.id) &&
+          (start.nodes === undefined || Object.hasOwn(start.nodes, vantage.id))
           ? raw[vantage.id]
           : undefined,
       ),
@@ -154,9 +155,14 @@ export class CheckHostProvider implements ReachabilityProvider {
       polls++;
       await this.sleep(this.pollIntervalMs);
 
-      latest = await requester.getJson<CheckResultResponse>(
+      const response = await requester.getJson<unknown>(
         `${API_BASE}/check-result/${requestId}`,
       );
+      if (!isRecord(response))
+        throw new ProviderResponseError(
+          "check-host.net returned an invalid result response",
+        );
+      latest = response;
 
       const finished = Object.values(latest).filter(
         (result) => result !== null,
@@ -228,24 +234,31 @@ function parseHttp(vantage: Vantage, raw: unknown): ProbeReading {
 
 /** `[{"time": 0.03}]` on success, `[{"error": "..."}]` on failure. */
 function parseTcp(vantage: Vantage, raw: unknown): ProbeReading {
-  const entry: unknown = Array.isArray(raw) ? raw[0] : undefined;
-
-  if (typeof entry === "object" && entry !== null && !Array.isArray(entry)) {
-    if ("error" in entry) {
-      if (typeof entry.error === "string" && entry.error.trim() !== "") {
-        return { vantage, method: "tcp", ok: false, error: entry.error };
-      }
-    } else if (
-      "time" in entry &&
-      typeof entry.time === "number" &&
-      Number.isFinite(entry.time) &&
-      entry.time >= 0
-    ) {
-      return { vantage, method: "tcp", ok: true, rtt: entry.time };
-    }
+  const rejected = (
+    invalidReason: NonNullable<ProbeReading["invalidReason"]>,
+  ): ProbeReading => ({
+    vantage,
+    method: "tcp",
+    ok: false,
+    observed: false,
+    invalidReason,
+  });
+  if (!Array.isArray(raw)) return rejected("expected_array");
+  if (raw.length === 0) return rejected("empty_array");
+  const entry: unknown = raw[0];
+  if (!isRecord(entry)) return rejected("invalid_entry");
+  if ("error" in entry) {
+    if (typeof entry.error !== "string" || entry.error.trim() === "")
+      return rejected("invalid_error");
+    return { vantage, method: "tcp", ok: false, error: entry.error };
   }
+  if (!("time" in entry)) return rejected("missing_time_or_error");
+  if (typeof entry.time !== "number") return rejected("time_not_number");
+  if (!Number.isFinite(entry.time) || entry.time < 0)
+    return rejected("invalid_time");
+  return { vantage, method: "tcp", ok: true, rtt: entry.time };
+}
 
-  throw new ProviderResponseError(
-    "check-host.net returned an invalid TCP result",
-  );
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

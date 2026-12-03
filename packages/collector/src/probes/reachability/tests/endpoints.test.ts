@@ -325,7 +325,7 @@ function checkHostFixture() {
         case "/check-result/tcp":
           return (
             allFail
-              ? { ru: [{}], eu: [{ time: 0.02 }] }
+              ? { ru: [{}], eu: null }
               : { ru: [{ time: 0.01 }], eu: [{ time: 0.02 }] }
           ) as T;
         case "/check-result/http":
@@ -343,6 +343,9 @@ function checkHostFixture() {
     requester,
     failAll: () => {
       allFail = true;
+    },
+    resume: () => {
+      allFail = false;
     },
   };
 }
@@ -396,7 +399,7 @@ describe("endpoint history in the collector", () => {
   it("records every failed attempt and keeps both last verdicts when all endpoints fail", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
     const storage = new SqliteStorage(":memory:");
-    const { requester, failAll } = checkHostFixture();
+    const { requester, failAll, resume } = checkHostFixture();
     const collector = collectorFor(storage, requester);
     const state = async () =>
       buildNodeState({
@@ -421,6 +424,10 @@ describe("endpoint history in the collector", () => {
             ageSeconds: 20,
             error:
               "bad_response: check-host.net returned an invalid TCP result",
+            attemptRegions: [
+              { region: "ru", reported: 0, invalid: 1 },
+              { region: "de", reported: 0 },
+            ],
           },
           {
             name: "site",
@@ -454,6 +461,47 @@ describe("endpoint history in the collector", () => {
         ]),
       );
       expect(failedRun).toHaveLength(3);
+
+      resume();
+      clock.mockReturnValue(1_800_000_040_000);
+      await collector.runNow().finished;
+      const incidents = await storage.listIncidents({
+        from: 1_800_000_000,
+        to: 1_800_000_041,
+        limit: 10,
+      });
+      const vpn = incidents.find(
+        ({ subject }) =>
+          subject.kind === "measurement" &&
+          subject.check.kind === "endpoint" &&
+          subject.check.endpoint.name === "vpn",
+      );
+      if (vpn === undefined)
+        throw new Error("expected a VPN measurement episode");
+      const episode = await storage.getIncident(vpn.id, { limit: 10 });
+      const first = episode?.events[0];
+      if (
+        first?.kind !== "opened" ||
+        first.assessment.evidence.kind !== "measurement"
+      )
+        throw new Error("expected the original measurement failure");
+      expect(first.assessment.evidence.countries).toEqual([
+        {
+          country: "ru",
+          role: "target",
+          selected: 1,
+          reported: 0,
+          passed: 0,
+          invalid: 1,
+        },
+        { country: "de", role: "control", selected: 1, reported: 0, passed: 0 },
+      ]);
+      expect(episode?.events.at(-1)).toMatchObject({
+        kind: "recovered",
+        assessment: {
+          evidence: { kind: "measurement", reason: "results_returned" },
+        },
+      });
     } finally {
       clock.mockRestore();
       await collector.stop();

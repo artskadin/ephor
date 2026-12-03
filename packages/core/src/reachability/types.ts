@@ -11,8 +11,16 @@ export interface ProbeReading {
   vantage: Vantage;
   method: ReachabilityMethod;
   ok: boolean;
-  /** The provider did not return any observation for the selected point. */
+  /** No usable observation for the selected point. */
   observed?: false;
+  invalidReason?:
+    | "expected_array"
+    | "empty_array"
+    | "invalid_entry"
+    | "missing_time_or_error"
+    | "time_not_number"
+    | "invalid_time"
+    | "invalid_error";
   rtt?: number | undefined;
   error?: string | undefined;
 }

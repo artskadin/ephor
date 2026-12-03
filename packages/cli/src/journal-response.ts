@@ -120,6 +120,7 @@ const Countries = z.array(
       selected: Count,
       reported: Count,
       passed: Count,
+      invalid: Count.optional(),
       reportingPoints: z.array(z.string()).optional(),
     })
     .strict(),

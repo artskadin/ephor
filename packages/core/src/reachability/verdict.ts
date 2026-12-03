@@ -18,6 +18,8 @@ export interface DecisiveCount {
   total: number;
   /** Omitted when every selected point reported. */
   reported?: number;
+  /** Selected points whose answers could not be parsed, excluded from reported. */
+  invalid?: number;
 }
 
 export type Verdict = "ok" | "blocked" | "down" | "partial" | "unknown";
@@ -71,6 +73,7 @@ function summarizeCountry(
 ): CountrySummary {
   const reported = readings.filter((reading) => reading.observed !== false);
   const passed = reported.filter((reading) => reading.ok);
+  const invalid = readings.filter(({ invalidReason }) => invalidReason).length;
   const times = passed.flatMap(({ rtt }) => (rtt === undefined ? [] : [rtt]));
   return {
     network: readings[0]?.vantage.network,
@@ -82,6 +85,7 @@ function summarizeCountry(
       method,
       passed: passed.length,
       total: readings.length,
+      ...(invalid === 0 ? {} : { invalid }),
       ...(reported.length === readings.length
         ? {}
         : { reported: reported.length }),

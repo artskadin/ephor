@@ -173,6 +173,35 @@ export class ReachabilityProbe implements Probe<EndpointRun[]> {
             method: endpoint.target.method,
           });
           const coverage = result.regions.map(({ decisive }) => decisive);
+          const incomplete = coverage.filter(
+            ({ invalid }) => invalid !== undefined,
+          );
+          if (incomplete.length > 0) {
+            context.logger?.warn("reachability measurement incomplete", {
+              endpoint: endpoint.name,
+              method: endpoint.target.method,
+              countries: incomplete.map(
+                ({ region, reported, total, invalid }) => ({
+                  country: region,
+                  selected: total,
+                  usable: reported ?? total,
+                  invalid,
+                  rejected: readings
+                    .filter(
+                      ({ vantage, invalidReason }) =>
+                        vantage.countryCode === region &&
+                        invalidReason !== undefined,
+                    )
+                    .map(({ vantage, invalidReason }) => ({
+                      point: /^[a-z0-9][a-z0-9.-]{0,252}$/i.test(vantage.id)
+                        ? vantage.id
+                        : "(invalid point id)",
+                      reason: invalidReason,
+                    })),
+                }),
+              ),
+            });
+          }
           if (
             coverage.every(({ total, reported }) => (reported ?? total) === 0)
           ) {
@@ -183,9 +212,11 @@ export class ReachabilityProbe implements Probe<EndpointRun[]> {
               error: {
                 kind: "bad_response",
                 detail:
-                  vantages.length === 0
-                    ? "the provider has no points in the configured countries"
-                    : "no selected point reported a result",
+                  incomplete.length > 0
+                    ? "check-host.net returned an invalid TCP result"
+                    : vantages.length === 0
+                      ? "the provider has no points in the configured countries"
+                      : "no selected point reported a result",
               },
             });
             continue;

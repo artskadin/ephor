@@ -210,6 +210,10 @@ export class Collector {
     const scheduledScope = this.timelineByPair.get(
       scheduleKey(nodeConfig.name, task.probeName),
     );
+    const logger = this.options.logger.child({
+      node: nodeConfig.name,
+      probe: probe.descriptor.name,
+    });
 
     const context: ProbeContext = {
       nodeName: nodeConfig.name,
@@ -218,6 +222,7 @@ export class Collector {
       ports: nodeConfig.ports,
       bandwidth: nodeConfig.bandwidth,
       executor: createExecutor(nodeConfig, timeoutMs, this.sshGates),
+      logger,
       startedAt,
       timeoutMs,
       intervalSeconds: resolvedProbe.interval,
@@ -225,11 +230,6 @@ export class Collector {
     };
 
     const outcome = await runWithRetry(probe, context, resolvedProbe.retries);
-
-    const logger = this.options.logger.child({
-      node: nodeConfig.name,
-      probe: probe.descriptor.name,
-    });
 
     const points: MetricPoint[] = [];
     const scope =
