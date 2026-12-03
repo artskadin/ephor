@@ -1,53 +1,39 @@
 # Ephor
 
-[Быстрый старт на русском](README.ru.md)
+[Русская документация](README.ru.md) · [npm package](https://www.npmjs.com/package/ephorate)
 
 **Is your VPN entry point reachable from the countries where your users are?**
 
-Ephor monitors self-hosted VPN nodes from the terminal. It reports what
-external test points observed and, when you add SSH access, how the Linux
-servers are doing. Leave the collector running overnight. In the morning,
-`ephor watch` shows what's happening now, and its **Journal** shows what
-happened while you were away.
+Ephor keeps watch over self-hosted VPN nodes. **Nodes** shows which public
+ports and HTTPS URLs respond now. **Journal** shows what changed while you
+were away, even if the problem cleared before you opened `watch`.
 
 For example, `RU 0/3 · DE 3/3` means three reporting points in Russia
 couldn't connect, while three in Germany could. That's evidence of a
 regional reachability problem. It doesn't tell you why the connections
-failed or what every ISP in those countries can reach.
+failed or what every ISP in those countries can reach. A successful check
+only confirms reachability of the entry point; it doesn't verify the VPN
+handshake or tunnel.
 
-## What it can check
-
-| What you want to know | What Ephor measures |
-|---|---|
-| Can clients reach the public entry point? | TCP connections to a host and port, or HTTPS responses from a public URL. External points operated by [check-host](https://check-host.net/about/api) perform the checks. No SSH access to the VPN node is needed. |
-| How is the server doing? | Linux load, memory, disk, TCP listeners and passive interface traffic, over SSH or on the collector itself if it runs on that Linux node. Set thresholds if you want numeric metrics to raise incidents. |
-| What changed while I was away? | The collector saves incidents, recovery observations and gaps in its own activity to SQLite. In `watch`, the Journal shows a timeline and a list for the last 24 hours, 7 days or 30 days. |
-
-A successful TCP connection does **not** prove that the VPN handshake or
-tunnel works. UDP entries, including AmneziaWG or WireGuard ports, can be
-listed but are shown as **not measured**. The `TRAFFIC` column shows
-measured interface traffic; it doesn't run a speed test.
+[Install](#install) → [Check one server](#1-check-one-server-from-your-computer)
+→ [Start monitoring](#2-keep-checking-and-read-the-journal) ·
+[Run 24/7](#3-move-the-collector-to-an-always-on-machine)
 
 ## Install
 
-Ephor needs **Node.js 24 or newer**. The npm package is called **`ephorate`**;
-the command it installs is **`ephor`**. The npm package named `ephor`
-belongs to a different project.
-
-| Platform | Get Node.js | What to use |
-|---|---|---|
-| macOS | Install the macOS package from the [Node.js download page](https://nodejs.org/en/download). | Open Terminal or your usual terminal app. |
-| Windows | Install Node.js with the Windows installer from the [Node.js download page](https://nodejs.org/en/download). | Open a new PowerShell tab in Windows Terminal. For SSH scenarios, check that `ssh -V` works; enable the Windows OpenSSH Client if it's missing. |
-| Linux | Use a Linux install method from the [Node.js download page](https://nodejs.org/en/download). Some distro packages ship older Node versions. | Use your usual shell. `ephor service install` requires a systemd user manager. |
-
-Open a new terminal and install the released package from npm. If npm
-doesn't have a release yet, [build from source](#build-and-install-from-this-repository).
+Install [Node.js 24 or newer](https://nodejs.org/en/download), then open
+a new terminal. On Windows, use PowerShell in Windows Terminal; on macOS
+or Linux, use your usual shell. Some Linux distributions ship older Node.js
+versions, so check the version before installing.
 
 ```sh
 node --version
 npm install --global ephorate
 ephor --version
 ```
+
+The npm package is **`ephorate`**; the command is **`ephor`**. The npm
+package named `ephor` belongs to a different project.
 
 - If PowerShell blocks a `.ps1` launcher, use `npm.cmd`, `pnpm.cmd` and
   `ephor.cmd` in place of `npm`, `pnpm` and `ephor`.
@@ -58,42 +44,24 @@ ephor --version
   command, `type -a ephor` on macOS/Linux or `Get-Command ephor -All` in
   PowerShell shows what your shell would run.
 
-### Build and install from this repository
-
-Use this route to test unreleased changes or if there is no npm release
-yet. It also requires Git and pnpm. The commands work in macOS/Linux
-shells and Windows PowerShell.
-
-```sh
-npm install --global pnpm@11.23.0
-git clone https://github.com/artskadin/ephor.git
-cd ephor
-pnpm install --frozen-lockfile
-pnpm build
-pnpm --filter ephorate pack --out ephorate.tgz
-npm install --global ./ephorate.tgz
-ephor --version
-```
-
-`pack` creates `ephorate.tgz` in the repository root. You can also copy
-that archive to another computer with Node.js and install it there
-without Git or pnpm.
-
 ## 1. Check one server from your computer
 
-Create a config and a token for the local collector API:
+Start with one TCP entry point. You need the public host and port from
+the VPN client's profile; **you don't need SSH access to the VPN node**.
+The [check-host](https://check-host.net/about/api) provider's external
+points make the connections.
+
+On your computer, create a config and a token:
 
 ```sh
 ephor init
 ```
 
-`init` prints the paths and keeps any existing files. Open the config in
-your editor: by default it's `~/.config/ephor/config.yaml` on macOS/Linux
-or `%APPDATA%\ephor\config.yaml` on Windows. The `token` file beside it is
-a secret used by the CLI to talk to `serve`. Don't put it in your YAML
-or commit it.
-
-For a fresh setup, replace the template with this complete config:
+Open the `config.yaml` path printed by `init`. The defaults are
+`~/.config/ephor/config.yaml` on macOS/Linux and
+`%APPDATA%\ephor\config.yaml` on Windows. For a fresh setup, replace
+the template with this complete example. If you already have a
+config, keep your settings and use the example as a reference.
 
 ```yaml
 probes:
@@ -120,6 +88,9 @@ nodes:
 - `gateway` and `vpn` are labels for the machine and this entry point.
   Ephor doesn't infer a VPN protocol from either name.
 
+Leave the `token` file next to the YAML. It lets the CLI talk to `serve`
+and should stay private.
+
 Inspect the plan before sending a check:
 
 ```sh
@@ -133,26 +104,29 @@ countries without contacting the node or the provider. Then run one check:
 ephor check gateway --probe reachability
 ```
 
-On a fresh local setup this runs once from your computer, without saving
-history. If a collector is already running, `check` asks it to run the
-probe and the collector records the result. If you've already configured
-a remote SSH collector, the one-off check runs on that machine even
-when its `serve` process is stopped.
+Look for `gateway` in the output and check that the destination matches
+the VPN client's host and port. On a fresh local setup this runs once
+without saving history. If a collector is running, `check` asks it to
+run the probe and record the result. With a remote collector configured,
+the check runs on that machine even when its `serve` process is stopped.
 
 | What you see | How to read it |
 |---|---|
 | `ok` | All selected points in every target country reported success. |
 | `blocked`, e.g. RU `0/3`, DE `3/3` | All selected target points reported failure, and at least one control point connected. |
-| `down`, e.g. RU `0/3`, DE `0/3` | All selected target and control points reported failure, with observations in every configured country. This doesn't establish that the machine itself is powered off. |
+| `down`, e.g. RU `0/3`, DE `0/3` | At least one control country is configured, and all selected points in every target and control country reported failure. This doesn't establish that the machine itself is powered off. |
 | `partial` | The target countries produced at least one success and one failure. |
-| `unknown`, `no results` or `no provider points` | There isn't enough evidence for the corresponding conclusion. A check that never reported isn't a failed connection. |
+| `unknown` | There isn't enough evidence to classify the endpoint. For example, all targets can report failure while no control is configured. |
 
 If you see `RU 0/3 (3/4 reported)`, three points failed and a fourth
-didn't report. Ephor doesn't count the fourth as a failure. You can also
-see failures without control results, but you can't tell whether the
-problem is regional.
+didn't report. Ephor doesn't count the fourth as a failure. In a country
+breakdown, `no provider points` means the provider had no points there;
+`no results` means no selected point reported.
 
 ## 2. Keep checking and read the Journal
+
+**`serve` measures and records; `watch` shows the results.** Both can run
+on your computer while it stays awake.
 
 In the first terminal, start the **collector**:
 
@@ -168,21 +142,25 @@ ephor watch
 
 Use the same config location in both terminals. `serve` runs probes on
 their schedules, writes to SQLite, and serves the local API at
-`127.0.0.1:31556` by default. `watch` reads the API. Its update clock
-shows when the viewer last heard from the collector; the age below a
-measurement shows when the collector last measured it. Check that the
-measurement age resets after a scheduled run without calling `check` again.
+`127.0.0.1:31556` by default. In `watch`, the UTC clock shows the current
+time, and `updated` below the table shows the last successful poll.
+The age below each measurement shows how old it is. Check that the age
+resets after a scheduled run without calling `check` again.
 
 - **Close `watch`:** the collector keeps checking and writing history.
 - **Stop `serve` or put its computer to sleep:** measurements stop. Put
   the collector on an always-on machine for continuous monitoring.
 - **Change `config.yaml`:** restart `serve` to load the new settings.
 
-In `watch`, press **Tab** for Journal, **Enter** to open a row, **p** to
-change the period, or **n** to filter by node name. Press **i** from Nodes to
-open unread incidents. A restored connection, missing results, and a
-collector gap are different: the lower timeline track describes the
-coverage of measurements, not whether the service was healthy.
+If all nodes look healthy in the morning but Journal shows `2 unread`,
+press **Tab** to see what happened overnight and **Enter** to open a row.
+**p** changes the period (`24h`, `7d`, or `30d`), **n** filters by node name,
+and **i** opens unread incidents from Nodes. On the timeline, **Incidents**
+shows measured problems and **Observations** shows how much was measured.
+A collector gap means there was a break in recorded collector activity;
+it tells you nothing about whether the VPN was reachable at the time.
+Press **h** when shown in the timeline legend for an explanation of the
+symbols.
 See the [Journal and timeline guide](docs/watch-journal.md) for all keys,
 the legend and the rules for marking events read.
 
@@ -200,24 +178,18 @@ A **bastion** in this guide is a server you can SSH into and leave running.
 It can run the collector even if the monitored VPN servers don't accept
 SSH from it. For reachability, the bastion only needs to reach the
 provider's API; the external test points connect to your public entries.
+On Windows, check that `ssh -V` works before setting up the remote viewer.
+Enable the OpenSSH Client if it's missing.
 
 1. **On the bastion:** install the same Ephor version, run `ephor init`,
    and put your inventory in its `config.yaml`. `ephor config explain`
    and `ephor check` on the bastion let you verify it before installing a
    service. The inventory and SQLite history belong on the collector.
-2. **On the Linux bastion:** if you ran `ephor serve` manually, stop that
-   process before running `ephor service install`. This starts a systemd
-   user service. Check the `linger` line it prints: if linger couldn't be
-   enabled, the service may stop at logout or fail to start on boot.
-   `systemctl --user status ephor` shows the service state.
-   After editing the config, run `systemctl --user restart ephor`.
-   On systems without a systemd user manager, run `ephor serve` under
-   your own process manager instead.
-3. **On your computer:** verify the bastion's SSH host key before trusting
-   it. Keep the API bound to loopback; the client opens an SSH tunnel.
-   `init --remote` can populate an empty remote config, install or
-   restart the user service, and writes a local `cli.yaml` with the
-   remote address and API token.
+2. **On your computer:** connect once with `ssh bastion`. If SSH asks
+   you to trust a new host key, compare its fingerprint with a trusted
+   source, such as the bastion's console. Then leave that SSH session.
+   Keep Ephor's API bound to loopback: the desktop client reaches it
+   through an SSH tunnel.
 
    For the first setup, use the reachability-only config from step 1,
    with no `ssh` entries on the nodes. If the bastion has nodes with
@@ -227,20 +199,30 @@ provider's API; the external test points connect to your public entries.
    use that automation with a trusted bastion and after verifying the
    list and what each alias resolves to on your computer.
 
-   Test that the bastion can run the same Ephor build without asking for
-   a password or key passphrase, then connect:
+   On a Linux bastion with systemd, stop any foreground `ephor serve`
+   you started for testing: `init --remote` installs and starts a
+   systemd user service. Then, **on your computer**, verify that a fresh
+   SSH connection can run Ephor without an interactive prompt and
+   connect the viewer:
 
    ```sh
-   ssh -o BatchMode=yes bastion ephor --version
+   ssh -o BatchMode=yes -o ControlPath=none bastion ephor --version
    ephor init --remote bastion
    ephor watch
    ```
 
-   Replace `bastion` with your own SSH alias or `user@host`. A reachability-only
-   inventory needs no SSH access from the bastion to the VPN nodes.
-4. **Verify:** close the viewer, wait for a scheduled check, then open
+   Replace `bastion` with your SSH alias or `user@host`. `init --remote`
+   writes a local `cli.yaml` with the remote address and API token.
+3. **On the bastion:** confirm `systemctl --user status ephor` shows an
+   active service. If installation couldn't enable `linger`, the service
+   may stop when you log out or won't start at boot. After editing the
+   config, use `systemctl --user restart ephor`. If the bastion has no
+   systemd user manager, run `ephor serve` under a process manager there;
+   `init --remote` cannot keep it running for you.
+4. **Verify the move:** close the viewer, wait for a scheduled check, then open
    `ephor status` or `ephor watch` again. The bastion should have a newer
-   measurement. The laptop does not need to stay on.
+   measurement. Once it does, stop any `serve` still running on your own
+   computer with **Ctrl+C** in its terminal so it doesn't run duplicate checks.
 
 The default database is `~/.local/share/ephor/metrics.db` on macOS/Linux
 or `%LOCALAPPDATA%\ephor\metrics.db` on Windows. XDG settings and
@@ -251,8 +233,10 @@ the Linux service without deleting its config or database.
 
 ## 4. Add system metrics or another public entry
 
-**System metrics:** first check SSH from the machine that runs `serve`,
-using the same account that runs it:
+### Read Linux system metrics
+
+First check SSH from the machine that runs `serve`, using the same account
+that runs it:
 
 ```sh
 ssh -o BatchMode=yes gateway-admin true
@@ -261,7 +245,8 @@ ssh -o BatchMode=yes gateway-admin true
 An SSH alias is a `Host` entry in that machine's SSH config. It can point
 to a different address, use a custom SSH port or go through a jump host.
 Use a dedicated, unprivileged login on a Linux node with Bash and system
-tools such as `df` and `ss`. Preserve the public `host` and `endpoints`
+tools such as `df` and `ss`. Ephor can read load, memory, disk, TCP listeners
+and passive interface traffic. Preserve the public `host` and `endpoints`
 and add the following to the `gateway` node:
 
 ```yaml
@@ -275,13 +260,13 @@ thresholds:
     critical: 95
 ```
 
-The system probe reads the node over SSH; no Ephor installation is needed
-on the monitored machine. A failed SSH login doesn't mean the public
-VPN port is unreachable. Use `ephor check gateway --probe system` to
-try just this probe. To observe the Linux machine running `serve` itself,
-use `local: true` instead of `ssh`. The local system probe reads Linux
-interfaces and tools, so don't use it to collect native macOS or Windows
-metrics.
+Restart `serve` after changing the YAML, then use
+`ephor check gateway --probe system`. If `serve` runs as a service, check
+through that running collector: an SSH key unlocked in your terminal may
+not be available to the service. No Ephor installation is needed on the
+monitored machine, and a failed SSH login doesn't mean the public VPN
+port is unreachable. To observe the Linux machine running `serve` itself,
+use `local: true` instead of `ssh`. It reads Linux metrics only.
 
 If you use `ephor setup-access gateway` to provision the bastion's key
 from your computer, configure the node with an alias known on your
@@ -290,9 +275,11 @@ computer and verify the destination first. The helper does not copy
 directly. If you need a more involved route, configure SSH from the
 bastion yourself and use the alias in the collector's YAML.
 
-**Another entry:** add it to the same node's `endpoints` map. For example,
-here are a non-default TCP port, a public website behind a CDN, and a
-UDP entry that Ephor will list without probing:
+### Check another public entry
+
+Add it to the same node's `endpoints` map. For example, here are a
+non-default TCP port, a public website behind a CDN, and a UDP entry
+that Ephor will list without probing:
 
 ```yaml
 endpoints:
@@ -346,6 +333,26 @@ Exit code `2` means the command failed. For scripts, read the result in
 - **Unattended notifications** such as Telegram or email aren't
   implemented. The collector records history while you're away; desktop
   notifications come from the running `watch` viewer.
+
+## Build and install from this repository
+
+Use this route to test unreleased changes. It also requires Git and pnpm.
+Run the commands in your shell on macOS/Linux or in PowerShell on Windows:
+
+```sh
+npm install --global pnpm@11.23.0
+git clone https://github.com/artskadin/ephor.git
+cd ephor
+pnpm install --frozen-lockfile
+pnpm build
+pnpm --filter ephorate pack --out ephorate.tgz
+npm install --global ./ephorate.tgz
+ephor --version
+```
+
+`pack` creates `ephorate.tgz` in the repository root. You can also copy
+that archive to another computer with Node.js and install it there
+without Git or pnpm.
 
 [Journal internals](docs/incident-journal.md) ·
 [Collector API](docs/incident-journal-api.md) ·
