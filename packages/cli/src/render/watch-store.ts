@@ -11,13 +11,12 @@ import {
   type Transition,
   transitionsBetween,
 } from "../notify/transitions";
+import type { CollectorAddress } from "../remote-version";
 import { clock } from "./clock";
 
 /** What `watch` needs of `ApiClient`; a test stands in a fake. */
-export interface WatchSource {
+export interface WatchSource extends CollectorAddress {
   apiUrl: string;
-  /** The ssh host of a collector elsewhere. */
-  remote?: string | undefined;
   state(): Promise<StateResponse>;
 }
 
@@ -124,7 +123,7 @@ export class WatchStore {
       if (outage !== undefined) {
         messages.unshift({
           title: "ephor: collector back",
-          body: `${source.apiUrl} answers again, no usable state since ${clock(outage.sinceMs)}`,
+          body: `${source.displayApiUrl ?? source.apiUrl} answers again, no usable state since ${clock(outage.sinceMs)}`,
         });
       }
       void this.announce(messages);

@@ -1,12 +1,12 @@
 import type { ApiClient } from "../api-client";
-import { collectorVersionWarning } from "../remote-version";
+import {
+  type CollectorAddress,
+  collectorVersionWarning,
+} from "../remote-version";
 import { stateText } from "../render/state-text";
 
 interface StatusOptions {
-  client: Pick<ApiClient, "state"> & {
-    remote?: string | undefined;
-    apiUrl?: string | undefined;
-  };
+  client: Pick<ApiClient, "state"> & CollectorAddress;
   json: boolean;
   colour: boolean;
   /** Stdout is the data channel; everything for a person goes to stderr. */

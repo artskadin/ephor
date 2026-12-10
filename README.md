@@ -189,6 +189,16 @@ Clear any `EPHOR_API_URL` or `EPHOR_TOKEN` overrides from an earlier
 setup unless you intend to use them; they override the new connection
 or token.
 
+For a direct API connection, `EPHOR_API_URL` accepts plain HTTP only
+with a loopback IP such as `127.0.0.1` or `[::1]`. An external HTTPS
+address requires `EPHOR_TOKEN` for that collector; Ephor won't use the
+local token file or `cli.yaml` for it. Configure the final API address
+directly: API requests do not follow redirects.
+Loopback HTTP connects directly even if Node's environment proxy is enabled.
+
+The API token can read state and history, trigger checks, acknowledge
+nodes and mark incidents read. It does not grant SSH access.
+
 ### Why use a bastion?
 
 A bastion is a server you can log into with SSH. For basic monitoring,
@@ -523,8 +533,9 @@ CDN, the result concerns the public URL and may come from an edge or
 cache; it doesn't prove the original VPS or its VPN is healthy. A site
 check is optional if all you want to monitor is the VPN entry.
 
-The HTTPS URL goes to the external provider. Use a public URL without
-tokens or other secrets. The optional `ports` setting audits **local
+The full HTTPS URL, including its path and query, goes to the external
+provider. Ephor doesn't send its API token to check-host. Use a public
+URL without tokens or other secrets. The optional `ports` setting audits **local
 TCP listeners on non-loopback addresses**; it doesn't select public
 endpoints or tell you what the firewall allows.
 See the [full config example](examples/config.example.yaml) and the

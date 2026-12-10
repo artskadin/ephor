@@ -326,6 +326,35 @@ describe("ApiClient.state", () => {
     ]);
   });
 
+  it.each(["same origin", "another origin"])(
+    "does not repeat an authenticated check after a redirect to %s",
+    async (destination) => {
+      const target = await collectorOf(stateOf());
+      cleanups.push(target.close);
+      let requests = 0;
+      const url = await serverDoing((response) => {
+        requests++;
+        const path = `/api/state?fixture=${TOKEN}`;
+        response.writeHead(307, {
+          location:
+            destination === "same origin" ? path : `${target.url}${path}`,
+        });
+        response.end(TOKEN);
+      });
+      const client = new ApiClient({ apiUrl: url, token: TOKEN });
+
+      const failure = await client.check({}).catch((error: unknown) => error);
+
+      expect(failure).toMatchObject({
+        failure: "rejected",
+        message: expect.stringContaining("redirects are not followed"),
+      });
+      expect((failure as ApiError).message).not.toContain(TOKEN);
+      expect(requests).toBe(1);
+      expect(target.requests).toEqual([]);
+    },
+  );
+
   it("passes on the daemon's own words for a node or probe it refuses", async () => {
     const collector = await collectorOf(stateOf(), {
       check: { status: 404, error: 'unknown node "hector"' },
@@ -366,6 +395,18 @@ describe("ApiClient.state", () => {
 
     expect(failure.failure).toBe("rejected");
     expect(failure.message).toMatch(/answered 500: internal error/);
+  });
+
+  it("redacts a token echoed by an HTTP error", async () => {
+    const url = await serverAnswering(
+      500,
+      JSON.stringify({ error: `rejected header Bearer ${TOKEN}` }),
+    );
+    const failure = await failureOf(
+      new ApiClient({ apiUrl: url, token: `${TOKEN} ` }),
+    );
+    expect(failure.message).toMatch(/rejected header Bearer \[redacted\]/);
+    expect(failure.message).not.toContain(TOKEN);
   });
 
   it("says when a refusal came with no reason", async () => {
@@ -440,6 +481,35 @@ describe("ApiClient.state", () => {
     expect(failure.message).toContain(
       "runs ephor 0.0.0-old, older than this command",
     );
+  });
+
+  it("does not print an echoed token in an incompatible collector's version", async () => {
+    const token = "fixture-secret";
+    const url = await serverAnswering(
+      200,
+      JSON.stringify({
+        now: 0,
+        version: `0.0.0-${token}`,
+        nodes: [{ node: "achilles", status: "ok" }],
+      }),
+    );
+    const failure = await failureOf(new ApiClient({ apiUrl: url, token }));
+    expect(failure.failure).toBe("incompatible");
+    expect(failure.message).not.toContain(token);
+  });
+
+  it("fails when a server tries to switch HTTP protocols", async () => {
+    const url = await serverDoing((response) => {
+      response.writeHead(101, {
+        connection: "Upgrade",
+        upgrade: "websocket",
+      });
+      response.end();
+    });
+    const failure = await failureOf(
+      new ApiClient({ apiUrl: url, token: TOKEN }),
+    );
+    expect(failure.message).toContain("unexpected HTTP protocol upgrade");
   });
 
   it("names the address and the daemon when nobody answers there", async () => {

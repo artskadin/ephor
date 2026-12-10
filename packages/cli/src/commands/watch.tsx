@@ -93,6 +93,7 @@ export async function runWatch(options: WatchOptions): Promise<void> {
         store={store}
         journal={journal}
         apiUrl={options.source.apiUrl}
+        displayApiUrl={options.source.displayApiUrl}
         remote={options.source.remote}
         colour={colour}
         palette={palette}

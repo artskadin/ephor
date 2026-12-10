@@ -7,7 +7,9 @@ export const DEFAULT_API_URL = "http://127.0.0.1:31556";
 
 interface ClientConfig {
   apiUrl: string;
+  apiUrlSource?: "EPHOR_API_URL" | undefined;
   token: string;
+  tokenSource: string;
   /** For stderr, once: the token file is readable by others. */
   tokenWarning?: string | undefined;
 }
@@ -61,39 +63,24 @@ export class ClientConfigError extends UsageError {
 }
 
 /**
- * The token from `EPHOR_TOKEN`, else the `token` file `ephor serve` reads
- * on this machine; the address from `EPHOR_API_URL`. `cli.yaml` comes next.
+ * A direct address from `EPHOR_API_URL` or the local default. Only a
+ * loopback address can use the token file beside the config.
  */
 export function clientConfigFrom(
   environment: NodeJS.ProcessEnv,
   configPath: string = resolveConfigPath({ environment }),
 ): ClientConfig {
-  const found = findToken({ environment, configPath });
-
-  if (found === undefined) {
-    const path = tokenPath(configPath);
-    throw new ClientConfigError(
-      `no API token: EPHOR_TOKEN is not set and ${path} does not exist. ` +
-        "If `ephor serve` runs here with another config, set EPHOR_CONFIG " +
-        "to it; else export the token it runs with as EPHOR_TOKEN.",
-    );
-  }
-
   // An `export EPHOR_API_URL=` left in a profile reads as not set.
-  const configured = environment.EPHOR_API_URL;
-  const apiUrl =
-    configured === undefined || configured === ""
-      ? DEFAULT_API_URL
-      : configured;
-  const url = parseUrl(apiUrl);
+  const configured = environment.EPHOR_API_URL || undefined;
+  const url = parseUrl(configured ?? DEFAULT_API_URL);
 
   if (url === undefined) {
-    throw new ClientConfigError(`EPHOR_API_URL is not a URL: "${apiUrl}"`);
+    throw new ClientConfigError("EPHOR_API_URL is not a URL");
   }
 
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new ClientConfigError(
-      `EPHOR_API_URL must start with http:// or https://, got "${apiUrl}"`,
+      "EPHOR_API_URL must start with http:// or https://",
     );
   }
 
@@ -104,17 +91,52 @@ export function clientConfigFrom(
   }
 
   // Paths are appended to the address.
-  if (url.search !== "" || url.hash !== "") {
+  if (url.href.includes("?") || url.href.includes("#")) {
     throw new ClientConfigError(
-      `EPHOR_API_URL must be an address without a query or fragment, got "${apiUrl}"`,
+      "EPHOR_API_URL must be an address without a query or fragment",
+    );
+  }
+
+  const loopback = isLoopbackHostname(url.hostname);
+  if (url.protocol === "http:" && !loopback) {
+    throw new ClientConfigError(
+      "EPHOR_API_URL uses HTTP: use a loopback IP such as 127.0.0.1 or [::1], " +
+        "HTTPS for an external address, or the SSH connection in cli.yaml",
+    );
+  }
+  if (!loopback && !environment.EPHOR_TOKEN?.trim()) {
+    throw new ClientConfigError(
+      "an external EPHOR_API_URL requires EPHOR_TOKEN for that collector; " +
+        "the local token file and cli.yaml are not used",
+    );
+  }
+
+  const found = findToken({ environment, configPath });
+  const path = tokenPath(configPath);
+  if (found === undefined) {
+    throw new ClientConfigError(
+      `no API token: EPHOR_TOKEN is not set and ${path} does not exist. ` +
+        "If `ephor serve` runs here with another config, set EPHOR_CONFIG " +
+        "to it; else export the token it runs with as EPHOR_TOKEN.",
     );
   }
 
   return {
-    apiUrl: apiUrl.replace(/\/+$/, ""),
+    apiUrl: url.href.replace(/\/+$/, ""),
+    ...(configured === undefined ? {} : { apiUrlSource: "EPHOR_API_URL" }),
     token: found.token,
+    tokenSource: environment.EPHOR_TOKEN ? "EPHOR_TOKEN" : path,
     tokenWarning: found.warning,
   };
+}
+
+// URL.hostname canonicalizes IPv4 and IPv6, including mapped IPv4.
+export function isLoopbackHostname(hostname: string): boolean {
+  return (
+    /^127(?:\.\d{1,3}){3}$/.test(hostname) ||
+    hostname === "[::1]" ||
+    /^\[::ffff:7f[\da-f]{2}:[\da-f]{1,4}\]$/.test(hostname)
+  );
 }
 
 function parseUrl(candidate: string): URL | undefined {

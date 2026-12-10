@@ -8,7 +8,10 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { NotifyLevel } from "../notify/transitions";
-import { collectorVersionWarning } from "../remote-version";
+import {
+  type CollectorAddress,
+  collectorVersionWarning,
+} from "../remote-version";
 import { utcClock } from "./clock";
 import type { JournalStore } from "./journal-store";
 import { terminalText } from "./journal-text";
@@ -26,12 +29,10 @@ import { moveOf } from "./watch-keys";
 import type { WatchStore } from "./watch-store";
 import type { WatchPalette } from "./watch-theme";
 
-interface WatchProps {
+interface WatchProps extends CollectorAddress {
   store: WatchStore;
   journal?: JournalStore | undefined;
   apiUrl: string;
-  /** The ssh host of a collector elsewhere, named when its ephor differs. */
-  remote?: string | undefined;
   colour: boolean;
   palette?: WatchPalette | undefined;
   /** Said in the footer unless it is the default, so silence is explained. */
@@ -313,20 +314,23 @@ function JournalOverlay(
 function NodesWatch(
   props: WatchProps & { tabActions?: readonly WatchAction[] },
 ): ReactElement {
-  const { store, apiUrl, scroll, columns } = props;
+  const { store, apiUrl, displayApiUrl = apiUrl, scroll, columns } = props;
   const { state, updatedMs, outage, notificationsFailed, soundFailed } =
     useSyncExternalStore(store.subscribe, store.read);
   const [, redraw] = useReducer((count: number) => count + 1, 0);
 
   const versionWarning = outage
     ? undefined
-    : collectorVersionWarning({ remote: props.remote, apiUrl }, state.version);
+    : collectorVersionWarning(
+        { remote: props.remote, apiUrl, displayApiUrl },
+        state.version,
+      );
   const heights = nodeHeights(state, columns, "compact");
   const total = heights.length;
   const banner = outage
     ? `${OUTAGE_TITLE[outage.kind]} · showing last snapshot from ${utcClock(updatedMs)}`
     : undefined;
-  const address = `collector at ${terminalText(apiUrl)}`;
+  const address = `collector at ${terminalText(displayApiUrl)}`;
   const tail =
     (outage
       ? `${address} · polls failing since ${utcClock(outage.sinceMs)}\n${outage.message.split("\n").map(terminalText).join("\n")}`

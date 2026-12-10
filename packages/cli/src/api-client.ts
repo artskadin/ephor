@@ -1,3 +1,5 @@
+import { Agent, request as httpRequest } from "node:http";
+import { Readable } from "node:stream";
 import {
   type Acknowledgement,
   type AcknowledgementResponse,
@@ -50,7 +52,9 @@ export class ApiError extends Error {
 
 interface ApiClientOptions {
   apiUrl: string;
+  apiUrlSource?: "EPHOR_API_URL" | undefined;
   token: string;
+  tokenSource?: string | undefined;
   /** Set when `apiUrl` is a tunnel's local end: the messages name the far end. */
   tunnel?:
     | {
@@ -65,6 +69,7 @@ interface ApiClientOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const DIRECT_HTTP_AGENT = new Agent({ keepAlive: true });
 
 /** Above `CHECK_MAX_WAIT_SECONDS`: the daemon answers first, or never. */
 const CHECK_TIMEOUT_MS = (CHECK_MAX_WAIT_SECONDS + 10) * 1000;
@@ -72,9 +77,16 @@ const CHECK_TIMEOUT_MS = (CHECK_MAX_WAIT_SECONDS + 10) * 1000;
 /** Every failure is an `ApiError` naming the collector and what to do. */
 export class ApiClient {
   readonly apiUrl: string;
+  readonly displayApiUrl: string;
 
   constructor(private readonly options: ApiClientOptions) {
     this.apiUrl = options.apiUrl;
+    // The path can carry secrets, including URL-encoded credentials.
+    const origin = URL.parse(options.apiUrl)?.origin;
+    this.displayApiUrl =
+      origin === undefined || origin === "null"
+        ? "(invalid API URL)"
+        : redactToken(origin, options.token);
   }
 
   async state(): Promise<StateResponse> {
@@ -256,31 +268,53 @@ export class ApiClient {
     timeoutMs = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
   ): Promise<unknown> {
     const { apiUrl, token } = this.options;
+    const signal = AbortSignal.timeout(timeoutMs);
     let response: Response;
 
     try {
-      response = await fetch(`${apiUrl}${path}`, {
-        method,
-        headers: {
-          authorization: `Bearer ${token}`,
-          ...(body === undefined ? {} : { "content-type": "application/json" }),
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(timeoutMs),
+      const headers = new Headers({
+        authorization: `Bearer ${token}`,
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
       });
+      const request = {
+        method,
+        headers,
+        signal,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      };
+      const url = new URL(`${apiUrl}${path}`);
+      response =
+        url.protocol === "http:"
+          ? await requestDirectHttp(url, request)
+          : await fetch(url, { ...request, redirect: "manual" });
     } catch (cause) {
-      throw this.nothingCameBack(cause, timeoutMs);
+      throw this.nothingCameBack(
+        signal.aborted ? signal.reason : cause,
+        timeoutMs,
+      );
+    }
+
+    const isRedirect = response.status >= 300 && response.status < 400;
+    if (isRedirect || response.status === 401) {
+      await response.body?.cancel().catch(() => undefined);
+    }
+
+    if (isRedirect) {
+      throw new ApiError(
+        "rejected",
+        `${this.collector()} answered ${response.status}: redirects are not followed. Configure the API's final address directly.`,
+      );
     }
 
     if (response.status === 401) {
-      const { tunnel } = this.options;
+      const { tunnel, tokenSource } = this.options;
       throw new ApiError(
         "unauthorized",
         tunnel
           ? `${this.collector()} rejected the token in ${tunnel.tokenSource}: ` +
               "it must be the one `ephor serve` there runs with"
-          : `${this.collector()} rejected the token: EPHOR_TOKEN, or the ` +
-              "token file, must hold the one `ephor serve` runs with",
+          : `${this.collector()} rejected the token in ${tokenSource ?? "EPHOR_TOKEN or the token file"}: ` +
+              "it must be the one `ephor serve` runs with",
       );
     }
 
@@ -288,15 +322,26 @@ export class ApiClient {
       throw new ApiError(
         "rejected",
         `${this.collector()} answered ${response.status}` +
-          `${await errorTextIn(response)}`,
+          `${redactToken(await errorTextIn(response), token)}`,
       );
     }
 
     try {
-      return await response.json();
+      const answer: unknown = await response.json();
+      // Versions reach diagnostics even when the response shape is outdated.
+      if (
+        typeof answer === "object" &&
+        answer !== null &&
+        "version" in answer &&
+        typeof answer.version === "string" &&
+        redactToken(answer.version, token) !== answer.version
+      ) {
+        delete (answer as { version?: unknown }).version;
+      }
+      return answer;
     } catch (cause) {
       // The signal covers the body: a tunnel stalling mid-answer is a timeout.
-      if (isTimeout(cause)) throw this.nothingCameBack(cause, timeoutMs);
+      if (signal.aborted) throw this.nothingCameBack(signal.reason, timeoutMs);
 
       throw this.badAnswer(path, "is not JSON", cause);
     }
@@ -304,10 +349,10 @@ export class ApiClient {
 
   /** `the collector at <url>`, or on the far end of a tunnel. */
   private collector(): string {
-    const { tunnel, apiUrl } = this.options;
+    const { tunnel, apiUrlSource } = this.options;
     return tunnel
       ? `the collector on ${tunnel.remote}`
-      : `the collector at ${apiUrl}`;
+      : `the collector at ${this.displayApiUrl}${apiUrlSource === undefined ? "" : ` (${apiUrlSource})`}`;
   }
 
   private nothingCameBack(cause: unknown, timeoutMs: number): ApiError {
@@ -354,7 +399,7 @@ export class ApiClient {
     if (hasSocketCode(cause, "ECONNREFUSED")) {
       return new ApiError(
         "refused",
-        `cannot reach ${this.collector()}: ${failureText(cause)}. ` +
+        `cannot reach ${this.collector()}: ${redactToken(failureText(cause), this.options.token)}. ` +
           "Is `ephor serve` running there?",
         { cause },
       );
@@ -362,7 +407,7 @@ export class ApiClient {
 
     return new ApiError(
       "unreachable",
-      `cannot reach ${this.collector()}: ${failureText(cause)}.`,
+      `cannot reach ${this.collector()}: ${redactToken(failureText(cause), this.options.token)}.`,
       { cause },
     );
   }
@@ -371,7 +416,8 @@ export class ApiClient {
     const version = versionIn((answer as { version?: unknown }).version);
     const collector = {
       remote: this.options.tunnel?.remote,
-      apiUrl: this.options.apiUrl,
+      apiUrl: this.apiUrl,
+      displayApiUrl: this.displayApiUrl,
     };
     return new ApiError(
       "incompatible",
@@ -387,6 +433,57 @@ export class ApiClient {
       cause === undefined ? undefined : { cause },
     );
   }
+}
+
+function redactToken(message: string, token: string): string {
+  const secret = token.trim();
+  return secret === "" ? message : message.replaceAll(secret, "[redacted]");
+}
+
+// HTTP is local or the local end of SSH. Its plaintext must never reach
+// Node's environment proxy, which can replace the global HTTP agent.
+function requestDirectHttp(
+  url: URL,
+  options: {
+    method: string;
+    headers: Headers;
+    signal: AbortSignal;
+    body?: string;
+  },
+): Promise<Response> {
+  if (url.username !== "" || url.password !== "")
+    throw new Error("the API URL must not carry credentials");
+  const { method, signal, body } = options;
+  const headers = Object.fromEntries(options.headers);
+  headers["accept-encoding"] = "identity";
+  if (body !== undefined)
+    headers["content-length"] = String(Buffer.byteLength(body));
+
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(
+      url,
+      { method, headers, signal, agent: DIRECT_HTTP_AGENT },
+      (incoming) => {
+        const status = incoming.statusCode ?? 0;
+        if (status < 200 || status > 599) {
+          incoming.destroy();
+          reject(new Error("invalid HTTP response status"));
+          return;
+        }
+        const noBody = status === 204 || status === 205 || status === 304;
+        if (noBody) incoming.resume();
+        resolve(
+          new Response(noBody ? null : Readable.toWeb(incoming), { status }),
+        );
+      },
+    );
+    request.once("error", reject);
+    request.once("upgrade", (_incoming, socket) => {
+      socket.destroy();
+      reject(new Error("unexpected HTTP protocol upgrade"));
+    });
+    request.end(body);
+  });
 }
 
 // Until 2026-10-13 a node's name came as `node`, now `name`: an older
@@ -494,7 +591,7 @@ function isTimeout(error: unknown): boolean {
 function socketErrors(error: unknown): Error[] {
   if (!(error instanceof Error)) return [];
 
-  const inner = error.cause;
+  const inner = error.cause instanceof Error ? error.cause : error;
 
   if (inner instanceof AggregateError) {
     return inner.errors.filter(
@@ -502,7 +599,7 @@ function socketErrors(error: unknown): Error[] {
     );
   }
 
-  return inner instanceof Error ? [inner] : [error];
+  return [inner];
 }
 
 function hasSocketCode(error: unknown, code: string): boolean {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ApiClient } from "../api-client";
 import {
   collectorVersionWarning,
   incompatibilityText,
@@ -146,6 +147,21 @@ describe("versions here and there", () => {
       "the collector at http://198.51.100.7:31556 runs ephor 0.1.0",
     );
     expect(warning).not.toContain("here");
+  });
+
+  it("uses the address without its path in warnings and incompatibility errors", () => {
+    const token = "fixture#secret";
+    const collector = new ApiClient({
+      apiUrl: `https://bastion.example/prefix/${encodeURIComponent(token)}`,
+      token,
+    });
+
+    expect(collectorVersionWarning(collector, "0.1.0", "0.2.0")).toContain(
+      "the collector at https://bastion.example runs ephor",
+    );
+    expect(incompatibleCollectorText(collector, "0.1.0", "0.2.0")).toContain(
+      "The collector at https://bastion.example runs ephor",
+    );
   });
 });
 

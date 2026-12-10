@@ -14,9 +14,11 @@ import {
   selectProbeNames,
 } from "@ephorate/core";
 import { ApiError, isCheckResponse, namesNodesTheOldWay } from "../api-client";
+import { isLoopbackHostname } from "../client-config";
 import { UsageError } from "../exit-code";
 import { notOnPathMessage, quoteForShell, runOverSsh } from "../remote-command";
 import {
+  type CollectorAddress,
   collectorVersionWarning,
   incompatibleCollectorText,
   olderEphorMessage,
@@ -27,10 +29,8 @@ import { stateText } from "../render/state-text";
 import { lastLine } from "../tunnel";
 
 /** What `ApiClient` offers; an interface so a test can stand one in. */
-export interface CollectorClient {
+export interface CollectorClient extends CollectorAddress {
   apiUrl: string;
-  /** The ssh host of a collector behind a tunnel. */
-  remote?: string | undefined;
   check(request: CheckRequest): Promise<CheckResponse>;
   state(): Promise<StateResponse>;
 }
@@ -120,10 +120,10 @@ async function checkThroughDaemon(
       return checkOverSsh(client.remote, options);
     }
 
-    if (!isLoopback(client.apiUrl)) throw error;
+    if (!isLoopbackHostname(new URL(client.apiUrl).hostname)) throw error;
 
     options.note(
-      `no \`ephor serve\` at ${client.apiUrl}: ran once here, nothing recorded`,
+      `no \`ephor serve\` at ${client.displayApiUrl ?? client.apiUrl}: ran once here, nothing recorded`,
     );
 
     return checkHere(options);
@@ -167,12 +167,6 @@ async function isServing(client: CollectorClient): Promise<boolean> {
     if (error instanceof ApiError && error.failure === "refused") return false;
     throw error;
   }
-}
-
-function isLoopback(apiUrl: string): boolean {
-  const { hostname } = new URL(apiUrl);
-
-  return ["127.0.0.1", "localhost", "[::1]"].includes(hostname);
 }
 
 /**

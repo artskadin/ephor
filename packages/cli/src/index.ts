@@ -32,7 +32,17 @@ const program = new Command("ephor")
   .version(VERSION, "-v", "alias for --version")
   .version(VERSION)
   // Commander would exit 1 on a bad option; the contract has no 1.
-  .exitOverride();
+  .exitOverride()
+  .addHelpText(
+    "after",
+    [
+      "",
+      "API connection:",
+      "  EPHOR_API_URL overrides cli.yaml. HTTP requires a loopback IP.",
+      "  For external HTTPS, set EPHOR_TOKEN for that collector; local file tokens are not used.",
+      "  Without an override, use cli.yaml for SSH or the local collector.",
+    ].join("\n"),
+  );
 
 const CONFIG_OPTION = [
   "--config <path>",
@@ -427,8 +437,8 @@ function collectorClient(configPath?: string): ApiClient | RemoteCollector {
 /** A daemon to ask before probing here: a remote one, or a token here. */
 function hasCollector(configPath: string): boolean {
   return (
-    (!process.env.EPHOR_API_URL &&
-      readCliFile(cliFilePath(configPath)) !== undefined) ||
+    Boolean(process.env.EPHOR_API_URL) ||
+    readCliFile(cliFilePath(configPath)) !== undefined ||
     findToken({ environment: process.env, configPath }) !== undefined
   );
 }

@@ -46,12 +46,15 @@ describe("clientConfigFrom", () => {
     expect(clientConfigFrom({}, configPath)).toEqual({
       apiUrl: DEFAULT_API_URL,
       token: "from-file",
+      tokenSource: join(directory, "token"),
       tokenWarning: undefined,
     });
   });
 
   it.each([
-    ["http://bastion.example:31556/", "http://bastion.example:31556"],
+    ["http://127.0.0.2:31556/", "http://127.0.0.2:31556"],
+    ["http://[0:0:0:0:0:0:0:1]:31556/", "http://[::1]:31556"],
+    ["http://[::ffff:127.0.0.1]:31556/", "http://[::ffff:7f00:1]:31556"],
     ["https://bastion.example", "https://bastion.example"],
     ["https://bastion.example/ephor/", "https://bastion.example/ephor"],
   ])(
@@ -70,12 +73,55 @@ describe("clientConfigFrom", () => {
     ).toBe(DEFAULT_API_URL);
   });
 
+  it.each([undefined, "", " "])(
+    "does not fall back to a file token for external HTTPS (EPHOR_TOKEN = %j)",
+    (token) => {
+      writeFileSync(join(directory, "token"), "local-fixture-token\n", {
+        mode: 0o600,
+      });
+
+      expect(() =>
+        clientConfigFrom(
+          {
+            EPHOR_API_URL: "https://bastion.example/ephor",
+            EPHOR_TOKEN: token,
+          },
+          configPath,
+        ),
+      ).toThrow(/EPHOR_API_URL requires EPHOR_TOKEN/);
+    },
+  );
+
+  it("uses the explicitly set token for external HTTPS", () => {
+    writeFileSync(join(directory, "token"), "local-fixture-token\n");
+    expect(
+      clientConfigFrom(
+        {
+          EPHOR_API_URL: "https://bastion.example/ephor",
+          EPHOR_TOKEN: "external-fixture-token",
+        },
+        configPath,
+      ),
+    ).toMatchObject({
+      apiUrlSource: "EPHOR_API_URL",
+      token: "external-fixture-token",
+      tokenSource: "EPHOR_TOKEN",
+    });
+  });
+
   it.each([
     ["bastion", /EPHOR_API_URL is not a URL/],
     ["ftp://bastion.example", /EPHOR_API_URL must start with http/],
     ["http://user:secret@bastion.example", /must not carry credentials/],
     ["http://bastion.example/?x=1", /without a query or fragment/],
+    ["http://bastion.example/?", /without a query or fragment/],
     ["http://bastion.example/#state", /without a query or fragment/],
+    ["http://bastion.example/#", /without a query or fragment/],
+    ["http://bastion.example:31556", /HTTP: use a loopback IP/],
+    ["http://192.0.2.1:31556", /HTTP: use a loopback IP/],
+    ["http://[2001:db8::1]:31556", /HTTP: use a loopback IP/],
+    ["http://localhost:31556", /HTTP: use a loopback IP/],
+    ["http://127.0.0.1.example:31556", /HTTP: use a loopback IP/],
   ])("refuses %s, naming the variable", (given, message) => {
     expect(() =>
       clientConfigFrom({ EPHOR_TOKEN: "secret", EPHOR_API_URL: given }),

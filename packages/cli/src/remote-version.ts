@@ -1,3 +1,4 @@
+import { isLoopbackHostname } from "./client-config";
 import { quoteForShell, runOverSsh } from "./remote-command";
 import { VERSION } from "./version";
 
@@ -28,12 +29,20 @@ export function versionIn(value: unknown): string | undefined {
     : undefined;
 }
 
+export interface CollectorAddress {
+  /** The address used to distinguish local from remote collectors. */
+  apiUrl?: string | undefined;
+  /** The scheme, host and port shown in diagnostics. */
+  displayApiUrl?: string | undefined;
+  remote?: string | undefined;
+}
+
 /**
  * For a collector's answer: its ephor against this one. On this machine
  * the usual cause is an upgrade while `serve` kept running the old code.
  */
 export function collectorVersionWarning(
-  collector: { remote?: string | undefined; apiUrl?: string | undefined },
+  collector: CollectorAddress,
   answered: unknown,
   here = VERSION,
   // The same machine: its own way to restart a serve.
@@ -42,7 +51,7 @@ export function collectorVersionWarning(
   const there = versionIn(answered);
   if (there === undefined || there === here) return undefined;
 
-  const { remote, apiUrl } = collector;
+  const { remote, apiUrl, displayApiUrl = apiUrl } = collector;
   if (remote !== undefined) {
     // Installed but not restarted reads the old version: the restart too.
     const warning = versionWarning(remote, there, here);
@@ -52,7 +61,7 @@ export function collectorVersionWarning(
   }
   if (apiUrl !== undefined && !isLoopback(apiUrl)) {
     return (
-      `warning: the collector at ${apiUrl} runs ephor ${there}, this command ` +
+      `warning: the collector at ${displayApiUrl} runs ephor ${there}, this command ` +
       `ephor ${here}. It works, but keep them the same: npm i -g ` +
       "ephorate@<the newer> on the older one, and restart its serve"
     );
@@ -70,19 +79,19 @@ export function collectorVersionWarning(
  * update and how. `version` as the collector said it, when it did.
  */
 export function incompatibleCollectorText(
-  collector: { remote?: string | undefined; apiUrl?: string | undefined },
+  collector: CollectorAddress,
   version: string | undefined,
   here = VERSION,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const { remote, apiUrl } = collector;
+  const { remote, apiUrl, displayApiUrl = apiUrl } = collector;
   if (remote !== undefined) {
     return `${incompatibilityText(remote, version, here)}\n${restartThereLine(remote)}`;
   }
 
   const who =
     apiUrl !== undefined && !isLoopback(apiUrl)
-      ? `The collector at ${apiUrl}`
+      ? `The collector at ${displayApiUrl}`
       : "The ephor serve here";
   if (version !== undefined && compareVersions(version, here) > 0) {
     return (
@@ -187,9 +196,7 @@ function shellWord(remote: string): string {
 
 function isLoopback(apiUrl: string): boolean {
   try {
-    return ["127.0.0.1", "localhost", "[::1]"].includes(
-      new URL(apiUrl).hostname,
-    );
+    return isLoopbackHostname(new URL(apiUrl).hostname);
   } catch {
     return false;
   }

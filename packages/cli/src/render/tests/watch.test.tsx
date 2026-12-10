@@ -70,6 +70,7 @@ function watching(
     <Watch
       store={store}
       apiUrl={source.apiUrl}
+      displayApiUrl={source.displayApiUrl}
       colour={false}
       notifyOn={notifyOn}
       scroll={new Scroll()}
@@ -122,6 +123,17 @@ describe("Watch", () => {
 
     await until(() => lastFrame()?.includes("! achilles") ?? false);
     expect(lastFrame()).toContain("achilles is warn");
+  });
+
+  it("uses the display address in the footer", () => {
+    const { lastFrame } = watching({
+      ...sourceOf(stateOf("ok")),
+      apiUrl: "http://127.0.0.1:31556/private/fixture-secret",
+      displayApiUrl: "http://127.0.0.1:31556",
+    });
+
+    expect(lastFrame()).toContain("collector at http://127.0.0.1:31556 ·");
+    expect(lastFrame()).not.toContain("fixture-secret");
   });
 
   it("labels the last healthy snapshot until the collector supplies new state", async () => {

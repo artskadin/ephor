@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -12,7 +12,13 @@ import {
   fakeSshRunning,
 } from "./fake-ssh";
 import { BINARY, ephor } from "./run-binary";
-import { closedPortUrl, collectorOf, stateOf, TOKEN } from "./test-server";
+import {
+  closed,
+  closedPortUrl,
+  collectorOf,
+  stateOf,
+  TOKEN,
+} from "./test-server";
 
 const cleanups: (() => Promise<void>)[] = [];
 
@@ -180,7 +186,121 @@ describe("ephor status", () => {
     });
 
     expect(run.code).toBe(2);
-    expect(run.stderr).toMatch(/rejected the token/);
+    expect(run.stderr).toMatch(
+      /EPHOR_API_URL.*rejected the token in EPHOR_TOKEN/,
+    );
+    expect(run.stderr).not.toContain("wrong");
+  });
+
+  it.each(["status", "check"])(
+    "%s exits after an unauthorized response without waiting for its body",
+    async (command) => {
+      let disconnected = false;
+      const requestPaths: string[] = [];
+      const token = `${TOKEN}#fixture`;
+      const prefix = `/prefix/${encodeURIComponent(token)}`;
+      const collector = createServer((request, response) => {
+        requestPaths.push(request.url ?? "");
+        response.once("close", () => {
+          disconnected = true;
+        });
+        response.writeHead(401);
+        response.write("unfinished body");
+      });
+      await new Promise<void>((resolve) =>
+        collector.listen(0, "127.0.0.1", resolve),
+      );
+      cleanups.push(() => closed(collector));
+      const port = (collector.address() as { port: number }).port;
+
+      const run = await new Promise<{
+        code: string | number | null | undefined;
+        stderr: string;
+      }>((resolve) =>
+        execFile(
+          process.execPath,
+          [BINARY, command, "--json"],
+          {
+            env: {
+              EPHOR_API_URL: `http://127.0.0.1:${port}${prefix}`,
+              EPHOR_TOKEN: token,
+            },
+            timeout: 3000,
+          },
+          (error, _stdout, stderr) => resolve({ code: error?.code, stderr }),
+        ),
+      );
+
+      expect(run.stderr).toContain("rejected the token in EPHOR_TOKEN");
+      expect(run.stderr).not.toContain(encodeURIComponent(token));
+      expect(run.code).toBe(2);
+      expect(requestPaths).toEqual([
+        `${prefix}/api/${command === "status" ? "state" : "check"}`,
+      ]);
+      await expect.poll(() => disconnected).toBe(true);
+    },
+  );
+
+  it("makes no request to a plaintext hostname even when a token is set", async () => {
+    const collector = await collectorOf(stateOf());
+    cleanups.push(collector.close);
+    const run = await ephor(["status", "--json"], {
+      EPHOR_API_URL: collector.url.replace("127.0.0.1", "localhost"),
+      EPHOR_TOKEN: TOKEN,
+    });
+
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain("EPHOR_API_URL uses HTTP: use a loopback IP");
+    expect(run.stdout + run.stderr).not.toContain(TOKEN);
+    expect(collector.requests).toEqual([]);
+  });
+
+  it("does not put a loopback API request through Node's environment proxy", async () => {
+    const collector = await collectorOf(stateOf());
+    cleanups.push(collector.close);
+    const proxy = createServer();
+    let proxyConnections = 0;
+    proxy.on("connection", (socket) => {
+      proxyConnections++;
+      socket.destroy();
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    cleanups.push(
+      () => new Promise<void>((resolve) => proxy.close(() => resolve())),
+    );
+
+    const run = await ephor(["status", "--json"], {
+      EPHOR_API_URL: collector.url,
+      EPHOR_TOKEN: TOKEN,
+      HTTP_PROXY: `http://127.0.0.1:${(proxy.address() as { port: number }).port}`,
+      NODE_USE_ENV_PROXY: "1",
+    });
+
+    expect(run.code).toBe(0);
+    expect(run.stdout + run.stderr).not.toContain(TOKEN);
+    expect(proxyConnections).toBe(0);
+    expect(collector.requests).toMatchObject([
+      { url: "/api/state", authorization: `Bearer ${TOKEN}` },
+    ]);
+  });
+
+  it("does not print a secret pasted into the URL", async () => {
+    const run = await ephor(["status"], {
+      EPHOR_API_URL: `https://${TOKEN}@bastion.example`,
+    });
+
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain("EPHOR_API_URL must not carry credentials");
+    expect(run.stdout + run.stderr).not.toContain(TOKEN);
+  });
+
+  it("validates an explicit API address on check even without a token", async () => {
+    const run = await ephor(["check"], {
+      EPHOR_API_URL: "https://bastion.example",
+    });
+
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain("EPHOR_API_URL requires EPHOR_TOKEN");
   });
 });
 
@@ -191,6 +311,8 @@ describe("ephor", () => {
 
     expect(program.code).toBe(0);
     expect(program.stdout).toMatch(/status/);
+    expect(program.stdout).toContain("EPHOR_API_URL overrides cli.yaml");
+    expect(program.stdout).toContain("set EPHOR_TOKEN for that collector");
     expect(command.code).toBe(0);
     expect(command.stdout).toMatch(/--json/);
   });

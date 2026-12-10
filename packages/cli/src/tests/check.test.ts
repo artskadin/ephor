@@ -404,12 +404,18 @@ describe("ephor check through the daemon", () => {
   });
 
   it("runs here, saying so, when nothing listens on the port", async () => {
+    const url = await closedPortUrl();
+    const token = `${TOKEN}#secret`;
+    const prefix = `/prefix/${encodeURIComponent(token)}`;
     const run = await ephor(["check", "--config", writeConfig(), "--json"], {
-      EPHOR_API_URL: await closedPortUrl(),
-      EPHOR_TOKEN: TOKEN,
+      EPHOR_API_URL: `${url}${prefix}`,
+      EPHOR_TOKEN: token,
     });
 
     expect(run.code).toBe(0);
+    expect(run.stderr).toContain(`at ${url}: ran once here`);
+    expect(run.stderr).not.toContain(prefix);
+    expect(run.stderr).not.toContain(token);
     expect(run.stderr).toContain("ran once here, nothing recorded");
     expect(run.stderr).toContain("checking every node: every probe");
     const response = JSON.parse(run.stdout) as CheckResponse;
