@@ -18,9 +18,9 @@ import {
   versionIn,
   versionWarning,
 } from "../remote-version";
+import { terminalText } from "../render/journal-text";
 import { lastLine, openTunnel } from "../tunnel";
 import { contentHashOf, nodeCountIn } from "./api-access";
-import { giveAccess } from "./setup-access";
 
 interface InitRemoteOptions {
   /** The ssh alias, or `user@host`, of the machine running `ephor serve`. */
@@ -44,6 +44,7 @@ const AccessSchema = z
     version: z.string().min(1),
   })
   .strict();
+type RemoteAccess = z.infer<typeof AccessSchema>;
 
 // A login script waiting for input would hold a step forever.
 const STEP_TIMEOUT_MS = 30_000;
@@ -81,6 +82,8 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
     );
   }
 
+  const copied = await copyConfigIfMissing(options, access);
+
   // Its own lines say what it made and what it kept; its advice is for
   // someone typing there.
   const prepared = await runThere(options, "ephor init");
@@ -89,7 +92,8 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
       print(`${remote}: ${line}`);
     }
   }
-  if (access.token === null) access = await askForAccess(options);
+  if (copied || access.token === null || access.configHash === null)
+    access = await askForAccess(options);
   const token = access.token;
   if (token === null) {
     throw new UsageError(
@@ -97,40 +101,24 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
     );
   }
 
-  const nodesThere = await moveConfig(options, access);
-
-  // Every step is tried: what one could not do is said once, at the end.
+  print("SSH access to monitored nodes was not changed.");
   const unfinished: string[] = [];
-  if (nodesThere === 0 || nodesThere === null) {
-    // serve refuses a config without nodes, and so does access-targets.
+  if (access.nodes === 0 || access.nodes === null) {
     unfinished.push(
-      nodesThere === 0
+      access.nodes === 0
         ? `no nodes in ${remote}:${access.configPath}: list yours there ` +
             `(ssh ${remote}, edit it)`
-        : `${remote}:${access.configPath} is not YAML: fix it there`,
+        : `${remote}:${access.configPath} has invalid YAML or a malformed nodes list: fix it there`,
     );
   } else {
-    try {
-      const reached = await giveAccess({ remote, nodes: [], print });
-      if (reached.total === 0) {
-        print(
-          `${remote}: no node in its config has \`ssh:\`: reachability ` +
-            "only, no ssh access to set up",
-        );
-      } else if (reached.failed > 0) {
-        unfinished.push(
-          `${reached.failed} of ${reached.total} nodes not reachable over ssh ` +
-            `from ${remote}`,
-        );
-      }
-    } catch (error) {
-      if (!(error instanceof UsageError)) throw error;
-      print(error.message);
-      unfinished.push(`no ssh access set up for ${remote}`);
-    }
-
-    const service = await installService(options, versionIn(access.version));
-    if (service !== undefined) unfinished.push(service);
+    if (!copied)
+      await runThere(
+        options,
+        `ephor config explain --config ${quoteForShell(access.configPath)} > /dev/null`,
+        true,
+      );
+    const service = await installService(options, access);
+    if (service !== undefined) throw unfinishedSetup(remote, [service]);
   }
 
   if (
@@ -153,7 +141,7 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
     );
     print(
       `${existing === undefined ? "created" : "updated"} ${cliPath}: ` +
-        `commands here now ask the collector on ${remote}`,
+        `local client configured for ${remote}`,
     );
   }
   // `mode` on a write applies only when the file is created.
@@ -165,18 +153,18 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
     print("note: EPHOR_TOKEN is set in this shell and wins over cli.yaml");
   }
 
+  if (unfinished.length > 0) throw unfinishedSetup(remote, unfinished);
   print(await collectorAnswer(options, { ...access, token }));
+}
 
-  if (unfinished.length > 0) {
-    // One item a line: a command to copy must stand on a line of its own.
-    throw new UsageError(
-      [
-        "not done yet:",
-        ...unfinished.map((item) => `  - ${item}`),
-        `the lines above say why; then run \`ephor init --remote ${remote}\` again`,
-      ].join("\n"),
-    );
-  }
+function unfinishedSetup(remote: string, problems: string[]): UsageError {
+  return new UsageError(
+    [
+      "not done yet:",
+      ...problems.map((item) => `  - ${item}`),
+      `the lines above say why; then run \`ephor init --remote ${remote}\` again`,
+    ].join("\n"),
+  );
 }
 
 /**
@@ -186,12 +174,12 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
  */
 async function installService(
   options: InitRemoteOptions,
-  versionThere: string | undefined,
+  access: RemoteAccess,
 ): Promise<string | undefined> {
   const { remote, print } = options;
   const result = await runOverSsh({
     remote,
-    command: "ephor service install",
+    command: `ephor service install --config ${quoteForShell(access.configPath)}`,
     // Its own wait for serve is 15 s, after systemctl's steps.
     timeoutMs: SERVICE_TIMEOUT_MS,
     ssh: options.ssh,
@@ -207,14 +195,16 @@ async function installService(
     said.includes("no systemd user manager")
   ) {
     print(
-      `${remote}: no systemd there to run it as a service: keep ` +
-        "`ephor serve` running there your own way",
+      `${remote}: automatic startup not configured (no systemd user service). ` +
+        "Start or keep `ephor serve` running there with your process manager.",
     );
     return undefined;
   }
   // The whole of stderr: commander's "(Did you mean …?)" comes last.
   if (result.stderr.includes("unknown command 'service'")) {
-    print(await olderEphorMessage(remote, options.ssh, versionThere));
+    print(
+      await olderEphorMessage(remote, options.ssh, versionIn(access.version)),
+    );
     return `ephor here and on ${remote} do not fit: the update above`;
   }
   if (result.timedOut) {
@@ -228,44 +218,47 @@ async function installService(
 }
 
 /**
- * The nodes go where `serve` runs: this machine's config is copied there
- * when the one there lists none (`ephor init`'s template, kept as .bak).
- * Both with nodes: nothing touched, a hint. The nodes there after it.
+ * The nodes go where serve runs. Only bootstrap a missing remote config;
+ * an existing template may be in the middle of an operator's edit.
  */
-async function moveConfig(
+async function copyConfigIfMissing(
   options: InitRemoteOptions,
-  access: {
-    configPath: string;
-    nodes: number | null;
-    configHash: string | null;
-  },
-): Promise<number | null> {
+  access: RemoteAccess,
+): Promise<boolean> {
   const { remote, configPath, print } = options;
   const here = nodeCountIn(configPath);
   const there = `${remote}:${access.configPath}`;
+  const remoteConfigIsMissing =
+    access.nodes === 0 && access.configHash === null;
 
   if (here === null) {
-    print(`${configPath} here is not YAML: nothing copied to ${remote}`);
-    return access.nodes;
+    const problem = `${configPath} here has invalid YAML or a malformed nodes list`;
+    if (remoteConfigIsMissing) {
+      throw new UsageError(
+        `${problem}: fix it and rerun \`ephor init --remote ${remote}\``,
+      );
+    }
+    print(`${problem}: nothing copied to ${remote}`);
+    return false;
   }
-  if (here === 0) return access.nodes;
+  if (here === 0) return false;
 
-  const replaceHint = `To replace it with this one: scp ${configPath} ${there}`;
+  const replaceHint =
+    "Edit the remote config directly if you want to replace its inventory.";
   if (access.nodes === null) {
     print(
-      `kept ${there}: it is not YAML, so whether it lists nodes cannot be ` +
-        `told; fix it there. ${replaceHint}`,
+      `kept ${there}: invalid YAML or a malformed nodes list; fix it there. ${replaceHint}`,
     );
-    return null;
+    return false;
   }
-  if (access.nodes > 0) {
+  if (!remoteConfigIsMissing) {
     print(
       access.configHash === contentHashOf(configPath)
         ? `kept ${there}: the same as ${configPath} here`
         : `kept ${there}: it lists ${nodesText(access.nodes)}, ${configPath} ` +
             `here lists ${nodesText(here)}; serve there reads its own. ${replaceHint}`,
     );
-    return access.nodes;
+    return false;
   }
 
   const text = readFileSync(configPath);
@@ -276,38 +269,56 @@ async function moveConfig(
     timeoutMs: STEP_TIMEOUT_MS,
     ssh: options.ssh,
   });
-  if (result.code !== 0) {
+  if (result.code !== 0 || result.timedOut) {
     throw new UsageError(
-      `cannot copy ${configPath} to ${there}: ${
-        lastLine(result.stderr) ?? `exit code ${result.code}`
-      }`,
+      `cannot copy ${configPath} to ${there}${configDiagnostics(result.stderr, result.code)}`,
     );
   }
   print(
-    `copied ${configPath} to ${there}, ${nodesText(here)} (its template kept ` +
-      `as ${access.configPath}.bak). Its \`ssh:\` entries now resolve on ` +
+    `copied ${configPath} to ${there}, ${nodesText(here)}. Its \`ssh:\` entries now resolve on ` +
       `${remote}; a serve already running there reads it once restarted`,
   );
-  return here;
+  return true;
+}
+
+function configDiagnostics(stderr: string, code: number): string {
+  const lines = stderr.trimEnd();
+  return lines === ""
+    ? `: exit code ${code}`
+    : `:\n${lines
+        .split("\n")
+        .map((line) => `  ${terminalText(line)}`)
+        .join("\n")}`;
 }
 
 /**
- * Takes the config on stdin and puts it in place only if every byte came:
- * a link cut mid-way ends `cat` with exit 0. Written through a symlink.
+ * A cut SSH stream can end cat successfully. Validate a complete upload
+ * before linking it into place; link fails if another writer got there first.
  */
 export function copyScript(path: string, bytes: number): string {
   return [
     "set -e",
     `file=${quoteForShell(path)}`,
-    'cat > "$file.new"',
-    `if [ "$(wc -c < "$file.new" | tr -d ' ')" -ne ${bytes} ]; then`,
-    '  rm -f "$file.new"',
+    "umask 077",
+    'parent=$(dirname "$file")',
+    'mkdir -p -- "$parent"',
+    'staging=$(mktemp -d "$parent/.ephor-copy.XXXXXXXX")',
+    `trap 'rm -f "$staging/config.yaml"; rmdir "$staging"' 0`,
+    "trap 'exit 1' HUP INT TERM",
+    'cat > "$staging/config.yaml"',
+    `if [ "$(wc -c < "$staging/config.yaml" | tr -d ' ')" -ne ${bytes} ]; then`,
     '  echo "the copy arrived cut short: $file kept as it was" >&2',
     "  exit 1",
     "fi",
-    'if [ -e "$file" ]; then cp "$file" "$file.bak"; fi',
-    'cat "$file.new" > "$file"',
-    'rm -f "$file.new"',
+    'ephor config explain --config "$staging/config.yaml" > /dev/null',
+    `node -e 'try {
+      require("node:fs").linkSync(process.argv[1], process.argv[2]);
+    } catch (error) {
+      console.error(error.code === "EEXIST"
+        ? "the remote config already exists and was kept"
+        : error.message);
+      process.exitCode = 1;
+    }' -- "$staging/config.yaml" "$file"`,
   ].join("\n");
 }
 
@@ -315,9 +326,7 @@ function nodesText(count: number): string {
   return count === 1 ? "1 node" : `${count} nodes`;
 }
 
-async function askForAccess(
-  options: InitRemoteOptions,
-): Promise<z.infer<typeof AccessSchema>> {
+async function askForAccess(options: InitRemoteOptions): Promise<RemoteAccess> {
   const command = "ephor api-access";
   const stdout = await runThere(options, command);
 
@@ -333,6 +342,7 @@ async function askForAccess(
 async function runThere(
   options: InitRemoteOptions,
   command: string,
+  showConfigIssues = false,
 ): Promise<string> {
   const { remote } = options;
   const result = await runOverSsh({
@@ -360,6 +370,10 @@ async function runThere(
   if (result.stderr.includes(`unknown command '${command.split(" ")[1]}'`)) {
     throw new UsageError(await olderEphorMessage(remote, options.ssh));
   }
+  if (showConfigIssues)
+    throw new UsageError(
+      `invalid config on ${remote}${configDiagnostics(result.stderr, result.code)}`,
+    );
   throw new UsageError(`on ${remote}: ${said}`);
 }
 
@@ -374,6 +388,11 @@ async function collectorAnswer(
     const state = await collector.state();
     return `the collector on ${options.remote} answers: ${nodesText(state.nodes.length)}`;
   } catch (error) {
+    if (
+      error instanceof ApiError &&
+      (error.failure === "unauthorized" || error.failure === "rejected")
+    )
+      return error.message;
     if (error instanceof ApiError && error.failure === "refused") {
       return `no \`ephor serve\` on ${options.remote} answers yet: \`ephor serve\` there, or \`ephor service install\` where systemd is`;
     }

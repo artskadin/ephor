@@ -62,7 +62,7 @@ export async function runSetupAccess(
  * each node's host keys and Host block beside it. Prints a line a node,
  * in the config's order; a node not set up is counted, not thrown.
  */
-export async function giveAccess(
+async function giveAccess(
   options: SetupAccessOptions,
 ): Promise<{ total: number; failed: number }> {
   const { remote, print } = options;

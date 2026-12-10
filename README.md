@@ -308,12 +308,12 @@ system metrics.
    for this walkthrough. Check the config that will be used before
    running the command: your local YAML on a fresh bastion, or the
    bastion's existing YAML if it already lists nodes. Neither needs
-   `ssh` entries on the VPN nodes for reachability. If the config has
-   those entries, `init --remote` can use your existing SSH access to
-   install the bastion's key in those accounts. That key can run
-   commands as the account. Use this automation only with a trusted
-   bastion and after verifying where the listed aliases point on your
-   computer with `ssh -G <alias>`.
+   `ssh` entries on the VPN nodes for reachability. The updated
+   `init --remote` sets up the collector and local client without granting
+   SSH access to monitored nodes. If you also use `system` over SSH, the
+   service account on the bastion needs its own existing access to those
+   nodes. Older releases, including `0.9.1`, can grant access automatically;
+   use the reachability-only config for this walkthrough with those releases.
 
    If you started a foreground `serve` on the systemd bastion for
    testing, stop it before letting the user service take over. Then
@@ -324,20 +324,20 @@ system metrics.
    ```
 
    **On a fresh bastion**, the command creates its config and token,
-   copies your local `config.yaml` when the remote config has no nodes,
-   and starts a user service on Linux with systemd. The terminal prints
-   `copied …` and the remote config path. **If the bastion already has
-   nodes configured**, Ephor keeps its config and prints `kept …`.
-   Review that config on the bastion; running `init --remote` again
-   doesn't sync changes.
+   copies your local `config.yaml` if no remote config exists, and starts
+   a user service on Linux with systemd. The terminal prints `copied …`
+   and the remote config path. **If the bastion already has a config**,
+   Ephor keeps it, including an empty template. Edit that file on the
+   bastion; running `init --remote` again doesn't sync changes.
 
    It also creates a local `cli.yaml` with the bastion alias and its
    API token. Clients now use an SSH tunnel to reach the loopback API;
    there's no need to open the API port on the bastion. The bastion's
    SSH server must allow TCP forwarding for the tunnel (and for
-   `ProxyJump` if you use it). If the copied YAML changes `api.port` and
-   the client can't connect, rerun `ephor init --remote bastion` to
-   refresh the saved port. It will keep the populated remote YAML.
+   `ProxyJump` if you use it). The updated installer reads the API port
+   after copying the config. With older releases, rerun
+   `ephor init --remote bastion` if the copied YAML changed `api.port`;
+   it keeps the populated remote YAML and refreshes the saved port.
 
 ### C. Confirm the move
 

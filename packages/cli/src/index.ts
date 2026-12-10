@@ -71,7 +71,7 @@ program
   .option(...CONFIG_OPTION)
   .option(
     "--remote <host>",
-    "instead: point the commands here at `ephor serve` on this ssh host (writes cli.yaml)",
+    "set up an installed remote collector and write cli.yaml; requires existing SSH access to the host and grants no node access",
   )
   .action(async (options: { config?: string; remote?: string }) => {
     const configPath = resolveConfigPath({ flag: options.config });

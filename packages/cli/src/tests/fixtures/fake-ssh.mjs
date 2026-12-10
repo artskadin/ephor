@@ -2,6 +2,7 @@
 // -L, like ssh: forwards the local port to the "remote" one (here, this
 // machine's), ends when its stdin closes. Without, it runs the command
 // here. Fails on a host it cannot reach with ssh's own words and code.
+import { appendFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 
 // The first argument is the wrapper's directory: a mark to find us by.
@@ -9,6 +10,24 @@ const args = process.argv.slice(3);
 const forward = args[args.indexOf("-L") + 1] ?? "";
 const [, localPort, , remotePort] = forward.split(":");
 const host = args.at(-2);
+const command = args.at(-1) ?? "";
+if (process.env.FAKE_SSH_LOG) {
+  appendFileSync(process.env.FAKE_SSH_LOG, `${JSON.stringify(args)}\n`);
+  if (
+    host !== "unreachable.test" &&
+    (host !== "bastion" ||
+      (!args.includes("-L") &&
+        !["ephor api-access", "ephor init", "ephor --version"].includes(
+          command,
+        ) &&
+        !command.startsWith("ephor config explain ") &&
+        !command.startsWith("ephor service install") &&
+        !command.startsWith("sh -c 'set -e\nfile=")))
+  ) {
+    process.stderr.write("unexpected SSH command in collector setup fixture\n");
+    process.exit(1);
+  }
+}
 
 if (host === "unreachable.test") {
   process.stderr.write(
@@ -25,7 +44,7 @@ if (!args.includes("-L")) {
   if (process.env.FAKE_REMOTE_BANNER) {
     process.stdout.write(`${process.env.FAKE_REMOTE_BANNER}\n`);
   }
-  const result = spawnSync("/bin/sh", ["-c", args.at(-1) ?? ""], {
+  const result = spawnSync("/bin/sh", ["-c", command], {
     stdio: "inherit",
     env: {
       ...process.env,
@@ -40,7 +59,10 @@ if (!args.includes("-L")) {
 // Logged in, never listening: the tunnel never comes up.
 if (host !== "silent.test") {
   createServer((socket) => {
-    const upstream = connect(Number(remotePort), "127.0.0.1");
+    const upstream = connect(
+      Number(process.env.FAKE_TUNNEL_UPSTREAM_PORT ?? remotePort),
+      "127.0.0.1",
+    );
     socket.pipe(upstream).pipe(socket);
     // Nothing there: ssh drops the forwarded connection.
     upstream.on("error", () => socket.destroy());

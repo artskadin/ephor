@@ -42,8 +42,7 @@ export function apiPortIn(configPath: string): number {
 }
 
 /**
- * As written: `ephor init`'s template lists none. `null` when the file is
- * there but not YAML: it may list nodes nobody can count.
+ * The template lists none. A malformed inventory is not an empty one.
  */
 export function nodeCountIn(configPath: string): number | null {
   if (!existsSync(configPath)) return 0;
@@ -53,8 +52,11 @@ export function nodeCountIn(configPath: string): number | null {
   } catch {
     return null;
   }
-  const nodes = (data as { nodes?: unknown } | null)?.nodes;
-  return Array.isArray(nodes) ? nodes.length : 0;
+  if (data === null) return 0;
+  if (typeof data !== "object" || Array.isArray(data)) return null;
+  const { nodes } = data as { nodes?: unknown };
+  if (nodes === undefined || nodes === null) return 0;
+  return Array.isArray(nodes) ? nodes.length : null;
 }
 
 /** sha256 of the bytes, to tell two copies apart; `null` with no file. */

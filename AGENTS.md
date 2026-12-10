@@ -82,6 +82,8 @@ regions:
   configured SSH remote, a no-daemon check runs there, not on the laptop.
   `init`, `init --remote`, `setup-access` and Linux `service
   install|uninstall` exist; remote setup requires a trusted collector.
+  `init --remote` uses an existing SSH login to the collector and does not
+  provision SSH access to the monitored nodes.
 - No standalone `node`, `history`, or `events` CLI commands. The incident
   journal is available inside `watch` and through its API.
 - `config explain [node]` reads the local collector YAML and shows the
