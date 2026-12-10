@@ -270,7 +270,7 @@ export function installScript(nodes: readonly NodeAccess[]): string {
     "}",
     "verify() {",
     '  said=$(ssh -F "$staging/$1.conf" -o UserKnownHostsFile="$staging/$1.known_hosts" \\',
-    '    -o BatchMode=yes -o ConnectTimeout=10 -- "$1" true 2>&1 < /dev/null)',
+    '    -o BatchMode=yes -o ForwardAgent=no -o ConnectTimeout=10 -- "$1" true 2>&1 < /dev/null)',
     "  code=$?",
     '  if [ "$code" -eq 0 ]; then',
     '    hosts="$dir/$(cat "$staging/$1.hosts-file")"',

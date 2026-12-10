@@ -96,6 +96,7 @@ function expectOnlyCollectorSsh(here: string): void {
     .map((line): string[] => JSON.parse(line));
   expect(commands).not.toHaveLength(0);
   for (const args of commands) {
+    expect(args.slice(0, args.indexOf("--"))).toContain("ForwardAgent=no");
     expect(args.at(-2)).toBe("bastion");
     expect(args.at(-1)).not.toMatch(
       /access-targets|ssh-keygen|authorized_keys/,

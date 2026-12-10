@@ -1,4 +1,5 @@
 import { spawnProcess } from "./spawn-process";
+import { parseJumpHop } from "./ssh-args";
 
 /** Which sshd a node's sessions log into: a jump host's, shared, or its own. */
 export interface SshRoute {
@@ -12,7 +13,12 @@ export interface SshRoute {
 export type SshInspector = (args: readonly string[]) => Promise<string>;
 
 export const inspectSshOptions: SshInspector = async (args) => {
-  const result = await spawnProcess("ssh", ["-G", ...args], "", 10_000);
+  const result = await spawnProcess(
+    "ssh",
+    ["-G", "-o", "ForwardAgent=no", ...args],
+    "",
+    10_000,
+  );
 
   if (result.exitCode !== 0) {
     throw new Error(
@@ -47,9 +53,12 @@ export async function resolveSshRoute(
   const proxyJump = options.get("proxyjump");
   const proxyCommand = options.get("proxycommand");
 
-  if (proxyJump !== undefined && proxyJump !== "none") {
-    const hop = firstHop(proxyJump);
-    const jumpOptions = parseSshOptions(await inspect([hop]));
+  if (proxyJump !== undefined && proxyJump.toLowerCase() !== "none") {
+    const hop = parseJumpHop(proxyJump.split(",", 1)[0] ?? "");
+    const hopArgs = hop.port === undefined ? [] : ["-p", hop.port];
+    const jumpOptions = parseSshOptions(
+      await inspect([...hopArgs, "--", hop.destination]),
+    );
 
     // With connection sharing the jump host is logged into once, and the
     // node's own sshd is the door again.
@@ -58,8 +67,8 @@ export async function resolveSshRoute(
     }
 
     return {
-      door: `jump:${hostWithPort(jumpOptions, hop)}`,
-      jump: hop.replace(/^.*@/, ""),
+      door: `jump:${hostWithPort(jumpOptions, hop.host)}`,
+      jump: hop.host,
     };
   }
 
@@ -70,14 +79,6 @@ export async function resolveSshRoute(
   }
 
   return { door: `node:${host}` };
-}
-
-/** `[user@]host[:port][,next...]`: the first hop, without the port. */
-function firstHop(proxyJump: string): string {
-  const hop = proxyJump.split(",")[0]?.trim() ?? proxyJump;
-
-  // `[::1]:22` keeps its brackets.
-  return hop.startsWith("[") ? hop : hop.replace(/:\d+$/, "");
 }
 
 function hostWithPort(

@@ -27,12 +27,13 @@ export class SshExecutor implements CommandExecutor {
     const timeoutMs = options?.timeoutMs ?? this.defaultTimeoutMs;
     const connectTimeoutSec = Math.max(5, Math.floor(timeoutMs / 1000 / 3));
     const spawn = this.deps.spawn ?? spawnProcess;
+    const targetArgs = sshTargetArgs(this.sshConfig, this.host);
 
     // The timeout bounds the ssh process, not the wait for a place to run it.
-    return this.deps.gates.run(sshTargetArgs(this.sshConfig, this.host), () =>
+    return this.deps.gates.run(targetArgs, () =>
       spawn(
         "ssh",
-        buildSshArgs(this.sshConfig, this.host, connectTimeoutSec),
+        buildSshArgs(targetArgs, connectTimeoutSec),
         script,
         timeoutMs,
       ),

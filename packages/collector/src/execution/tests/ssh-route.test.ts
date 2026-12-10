@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { sshTargetArgs } from "../ssh-args";
 import {
   inspectSshOptions,
   parseSshOptions,
@@ -101,11 +102,16 @@ describe("resolveSshRoute", () => {
   it("names the jump host's sshd as the door when nothing shares a connection to it", async () => {
     const inspect = inspectorOf({ achilles: VIA_BASTION, bastion: BASTION });
 
-    await expect(resolveSshRoute(["achilles"], inspect)).resolves.toEqual({
-      door: "jump:198.51.100.1:2222",
-      jump: "bastion",
-    });
-    expect(inspect.calls).toEqual([["achilles"], ["bastion"]]);
+    await expect(resolveSshRoute(["--", "achilles"], inspect)).resolves.toEqual(
+      {
+        door: "jump:198.51.100.1:2222",
+        jump: "bastion",
+      },
+    );
+    expect(inspect.calls).toEqual([
+      ["--", "achilles"],
+      ["--", "bastion"],
+    ]);
   });
 
   // Measured with the real ssh: `ControlMaster auto` without a ControlPath
@@ -172,7 +178,54 @@ describe("resolveSshRoute", () => {
       door: "jump:198.51.100.1:2222",
       jump: "bastion",
     });
-    expect(inspect.calls).toEqual([["achilles"], ["bruce@bastion"]]);
+    expect(inspect.calls).toEqual([
+      ["achilles"],
+      ["-p", "2222", "--", "bruce@bastion"],
+    ]);
+  });
+
+  it("does not pass an invalid jump destination to the second inspection", async () => {
+    const inspect = inspectorOf({
+      achilles: VIA_BASTION.replace("proxyjump bastion", "proxyjump -bastion"),
+    });
+
+    await expect(resolveSshRoute(["--", "achilles"], inspect)).rejects.toThrow(
+      "invalid SSH jump host",
+    );
+    expect(inspect.calls).toEqual([["--", "achilles"]]);
+  });
+
+  it("keeps a shared door for a jump from SSH config with a qualified login", async () => {
+    const jump = "ops+ci@example.test@dev+lab";
+    const inspect = inspectorOf({
+      achilles: VIA_BASTION.replace("proxyjump bastion", `proxyjump ${jump}`),
+      [jump]: BASTION,
+    });
+
+    await expect(resolveSshRoute(["--", "achilles"], inspect)).resolves.toEqual(
+      {
+        door: "jump:198.51.100.1:2222",
+        jump: "dev+lab",
+      },
+    );
+    expect(inspect.calls).toEqual([
+      ["--", "achilles"],
+      ["--", jump],
+    ]);
+  });
+
+  it("resolves the explicit port of the first IPv6 jump with OpenSSH", async () => {
+    const args = sshTargetArgs(
+      { jump: "ops@[2001:db8::1]:2222,next" },
+      "2001:db8::2",
+    );
+    const inspect: SshInspector = (targetArgs) =>
+      inspectSshOptions(["-F", "/dev/null", ...targetArgs]);
+
+    await expect(resolveSshRoute(args, inspect)).resolves.toEqual({
+      door: "jump:2001:db8::1:2222",
+      jump: "2001:db8::1",
+    });
   });
 });
 
@@ -181,7 +234,14 @@ describe("inspectSshOptions", () => {
   // connects nowhere, which is the whole point of `-G`.
   it("hands back what ssh -G prints, without connecting", async () => {
     const options = parseSshOptions(
-      await inspectSshOptions(["-p", "2222", "no-such-alias-xyz"]),
+      await inspectSshOptions([
+        "-F",
+        "/dev/null",
+        "-p",
+        "2222",
+        "--",
+        "no-such-alias-xyz",
+      ]),
     );
 
     expect(options.get("hostname")).toBe("no-such-alias-xyz");
@@ -192,7 +252,14 @@ describe("inspectSshOptions", () => {
 
   it("throws on an argument ssh refuses", async () => {
     await expect(
-      inspectSshOptions(["-o", "NoSuchOption=1", "host"]),
+      inspectSshOptions([
+        "-F",
+        "/dev/null",
+        "-o",
+        "NoSuchOption=1",
+        "--",
+        "host",
+      ]),
     ).rejects.toThrow(/exited with/);
   });
 });

@@ -1,5 +1,5 @@
 import { createLogger } from "@ephorate/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../../scheduling/tests/deferred";
 import { SshExecutor } from "../ssh-executor";
 import { SshGates } from "../ssh-gates";
@@ -16,8 +16,9 @@ describe("SshExecutor", () => {
       script: string;
       timeoutMs: number;
     }[] = [];
+    const inspect = vi.fn(async () => DIRECT);
     const gates = new SshGates({
-      inspect: async () => DIRECT,
+      inspect,
       logger: silent(),
     });
     const executor = new SshExecutor(
@@ -44,12 +45,36 @@ describe("SshExecutor", () => {
     const result = await executor.run("cat /proc/loadavg");
 
     expect(result.stdout).toBe("ok");
+    expect(inspect).toHaveBeenCalledExactlyOnceWith(["--", "achilles"]);
     expect(spawned).toHaveLength(1);
     expect(spawned[0]?.args).toEqual(
-      expect.arrayContaining(["-o", "BatchMode=yes", "achilles", "bash -s"]),
+      expect.arrayContaining(["-o", "BatchMode=yes", "ForwardAgent=no"]),
     );
+    expect(spawned[0]?.args.slice(-3)).toEqual(["--", "achilles", "bash -s"]);
     expect(spawned[0]?.script).toBe("cat /proc/loadavg");
     expect(spawned[0]?.timeoutMs).toBe(15_000);
+  });
+
+  it("rejects an invalid destination without inspecting or running SSH", async () => {
+    const inspect = vi.fn(async () => DIRECT);
+    const spawn = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
+    const gates = new SshGates({ inspect, logger: silent() });
+    const executor = new SshExecutor(
+      { alias: "-v" },
+      "203.0.113.10",
+      1000,
+      "node",
+      {
+        spawn,
+        gates,
+      },
+    );
+
+    await expect(executor.run("true")).rejects.toThrow(
+      "invalid SSH destination",
+    );
+    expect(inspect).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it("waits for a place in the gates before spawning", async () => {

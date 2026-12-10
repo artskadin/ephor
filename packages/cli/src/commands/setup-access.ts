@@ -531,7 +531,7 @@ async function resolveDirectDestination(
   const config = await new Promise<string>((resolve) => {
     execFile(
       ssh,
-      ["-G", "--", alias],
+      ["-G", "-o", "ForwardAgent=no", "--", alias],
       { timeout: STEP_TIMEOUT_MS },
       (error, stdout) => resolve(error === null ? stdout : ""),
     );

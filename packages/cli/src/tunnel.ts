@@ -53,6 +53,8 @@ async function openOnce(
       "-o",
       "BatchMode=yes",
       "-o",
+      "ForwardAgent=no",
+      "-o",
       "ExitOnForwardFailure=yes",
       "-o",
       "ConnectTimeout=10",
