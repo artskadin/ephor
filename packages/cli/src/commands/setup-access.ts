@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { createRegistry } from "@ephorate/collector";
 import { type Config, loadConfig } from "@ephorate/core";
 import { z } from "zod";
 import {
   ALIAS,
+  authorizationIn,
   authorizeScript,
   destinationIn,
   hostKeysIn,
@@ -66,7 +68,22 @@ const TargetsSchema = z
 // A login script waiting for input would hold a step forever.
 const STEP_TIMEOUT_MS = 30_000;
 
-const OK = "ok";
+const KEY_STATUS = {
+  added: "collector key added",
+  present: "collector key already present",
+  unchanged: "key not changed",
+  unknown: "key change unconfirmed",
+};
+
+type Authorization = { key: keyof typeof KEY_STATUS } & (
+  | { access: NodeAccess }
+  | { error: string }
+);
+
+interface Installation {
+  results: Verified[];
+  failure?: string;
+}
 
 type Target = z.infer<typeof TargetsSchema>["nodes"][number];
 
@@ -264,40 +281,66 @@ async function giveAccess(
 ): Promise<{ total: number; failed: number }> {
   const { remote, print } = options;
   const key = await collectorKey(options, collector);
+  const fingerprint = createHash("sha256")
+    .update(Buffer.from(key.body, "base64"))
+    .digest("base64")
+    .replace(/=+$/, "");
+  print(`Collector key: SHA256:${fingerprint}`);
   print(
     `giving ${remote} access to ${targets.map((target) => target.node).join(", ")}`,
   );
 
-  const outcomes = new Map<string, string>();
+  const authorizations = new Map<string, Authorization>();
   const reached: NodeAccess[] = [];
   const targetsByAlias = new Map(
     targets.map((target) => [target.alias, target]),
   );
 
   for (const target of targetsByAlias.values()) {
-    const access = await reachFromHere(
+    const outcome = await authorizeFromHere(
       target,
       key,
       collector.hostname,
       options.ssh,
     );
-    if (typeof access === "string") outcomes.set(target.alias, access);
-    else reached.push(access);
+    authorizations.set(target.alias, outcome);
+    if ("access" in outcome) reached.push(outcome.access);
   }
 
-  const verified =
-    reached.length === 0 ? [] : await install(options, collector, reached);
-  for (const access of reached) {
-    const result = verified.find((entry) => entry.alias === access.alias);
-    outcomes.set(access.alias, loginFailure(remote, access, result) ?? OK);
+  const installation: Installation =
+    reached.length === 0
+      ? { results: [] }
+      : await install(options, collector, reached);
+  let failed = 0;
+  const reviewKeys = new Set<string>();
+  for (const { node, alias, destination } of targets) {
+    const outcome = authorizations.get(alias);
+    if (outcome === undefined)
+      throw new Error(`missing authorization result for ${alias}`);
+    const result = installation.results.find((entry) => entry.alias === alias);
+    const error =
+      "error" in outcome
+        ? outcome.error
+        : result === undefined
+          ? (installation.failure ?? `${remote} did not report a login`)
+          : loginFailure(remote, outcome.access, result);
+    print(
+      `${node}: ${KEY_STATUS[outcome.key]}; ${terminalText(error ?? `${remote} SSH login verified`)}`,
+    );
+    if (error === undefined) continue;
+    failed++;
+    if (outcome.key !== "unchanged")
+      reviewKeys.add(destinationText(destination));
   }
-
-  for (const { node, alias } of targets)
-    print(`${node}: ${outcomes.get(alias)}`);
-
-  const failed = targets.filter(
-    ({ alias }) => outcomes.get(alias) !== OK,
-  ).length;
+  if (reviewKeys.size > 0) {
+    print(
+      `Check ~/.ssh/authorized_keys as the listed SSH users: ${[...reviewKeys].join(", ")}.`,
+    );
+    print(
+      "To revoke the collector's access, remove only the entry for this public key:",
+    );
+    print(`  ${key.type} ${key.body}`);
+  }
   return { total: targets.length, failed };
 }
 
@@ -380,7 +423,7 @@ async function collectorKey(
   }
   if (key === undefined) {
     throw new UsageError(
-      `cannot make or read ephor's ssh key on ${remote}: ${
+      `cannot prepare SSH access on ${remote}: ${
         lastLine(result.stderr) ?? `exit code ${result.code}`
       }`,
     );
@@ -389,12 +432,12 @@ async function collectorKey(
 }
 
 /** This machine's way to the node: its address there, its key let in. */
-async function reachFromHere(
+async function authorizeFromHere(
   { alias, destination }: ReviewedTarget,
   key: PublicKey,
   collectorName: string,
   ssh: string | undefined,
-): Promise<NodeAccess | string> {
+): Promise<Authorization> {
   const result = await runOverSsh({
     remote: alias,
     destination,
@@ -403,54 +446,62 @@ async function reachFromHere(
     timeoutMs: STEP_TIMEOUT_MS,
   });
   const said = lastLine(result.stderr) ?? `exit code ${result.code}`;
+  const keyState = authorizationIn(result.stdout) ?? "unknown";
 
-  if (result.timedOut) return noAnswer("the key script", alias);
-  if (result.code === 255) return `cannot reach it over ssh from here: ${said}`;
+  if (result.timedOut)
+    return { key: keyState, error: noAnswer("the key script", alias) };
+  if (result.code === 255)
+    return {
+      key: keyState,
+      error: `SSH authorization did not complete from here: ${said}`,
+    };
   if (result.code === NO_HOST_KEY_EXIT) {
-    return "no readable host key in /etc/ssh to trust it by: nothing changed";
+    return {
+      key: "unchanged",
+      error: "no readable host key in /etc/ssh to trust it by",
+    };
   }
-  if (result.code !== 0) return `could not let the collector's key in: ${said}`;
+  if (result.code !== 0)
+    return { key: keyState, error: `could not finish authorization: ${said}` };
+  if (keyState === "unknown")
+    return {
+      key: keyState,
+      error: "the node did not report whether the key was authorized",
+    };
 
   const hostKeys = hostKeysIn(result.stdout);
-  if (hostKeys.length === 0) return "no host key came back to trust it by";
+  if (hostKeys.length === 0)
+    return { key: keyState, error: "no host key came back to trust it by" };
 
-  return { alias, destination, hostKeys };
+  return { key: keyState, access: { alias, destination, hostKeys } };
 }
 
 async function install(
   { remote, ssh }: SetupAccessOptions,
   destination: SshDestination,
   reached: readonly NodeAccess[],
-): Promise<Verified[]> {
+): Promise<Installation> {
   const result = await runOverSsh({
     remote,
     destination,
     ssh,
     command: `sh -c ${quoteForShell(installScript(reached))}`,
   });
-  if (result.code === 255) {
-    throw new UsageError(
-      `lost the ssh link to ${remote} while it logged in to the nodes: ` +
-        "run this again",
-    );
-  }
-  if (result.code !== 0) {
-    throw new UsageError(
-      `cannot write ssh's files on ${remote}: ${
-        lastLine(result.stderr) ?? `exit code ${result.code}`
-      }`,
-    );
-  }
-  return verifiedIn(result.stdout);
+  const results = verifiedIn(result.stdout);
+  if (result.code === 0) return { results };
+  const failure =
+    result.code === 255
+      ? `lost the SSH link to ${remote} before verification completed`
+      : `SSH setup on ${remote} failed: ${lastLine(result.stderr) ?? `exit code ${result.code}`}`;
+  return { results, failure };
 }
 
 // ssh's words are English whatever the locale: OpenSSH has no gettext.
 function loginFailure(
   remote: string,
   access: NodeAccess,
-  result: Verified | undefined,
+  result: Verified,
 ): string | undefined {
-  if (result === undefined) return `${remote} did not report a login`;
   if (result.code === 0) return undefined;
 
   const { hostname, port } = access.destination;
@@ -463,7 +514,7 @@ function loginFailure(
   if (result.said.includes("Permission denied")) {
     return `the node refused ${remote}'s key: ${result.said}`;
   }
-  return `${remote} cannot log in: ${result.said}`;
+  return `${remote} SSH setup failed: ${result.said}`;
 }
 
 function noAnswer(what: string, host: string): string {

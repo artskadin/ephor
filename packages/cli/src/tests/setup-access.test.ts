@@ -129,6 +129,11 @@ function accessFixture(
   const root = directory();
   const fixture = {
     nodes,
+    authorizations: {} as Record<string, "added" | "present">,
+    keyError: "",
+    failedLogin: "",
+    verificationExit: 0,
+    verificationOutput: undefined as string | undefined,
     destinations: {
       bastion: "hostname 192.0.2.1\nuser collector\nport 22",
       "paris-monitor": "hostname 192.0.2.2\nuser monitor\nport 2222",
@@ -174,6 +179,23 @@ function accessFixture(
 }
 
 describe("reviewing SSH access before any write", () => {
+  it("reports the missing collector Include before authorizing any node", async () => {
+    const { fixture, save, options, calls } = accessFixture(["paris-monitor"]);
+    fixture.keyError =
+      "add 'Include ephor/*.conf' before other directives in /home/collector/.ssh/config on the collector, then retry";
+    save();
+
+    await expect(
+      runSetupAccess(options, () => ({
+        ask: async () => "grant",
+        close() {},
+      })),
+    ).rejects.toThrow(fixture.keyError);
+
+    expect(calls().at(-1)?.step).toBe("key");
+    expect(calls().some(({ step }) => step === "authorize")).toBe(false);
+  });
+
   it("reviews both nodes with a shared alias but authorizes and verifies it once", async () => {
     const nodes = ["ingress-a", "ingress-b"];
     const { options, calls, output } = accessFixture(
@@ -216,7 +238,72 @@ describe("reviewing SSH access before any write", () => {
           line.startsWith("for alias in ") && line.includes('verify "$alias"'),
       );
     expect(verification?.match(/\bshared\b/g)).toEqual(["shared"]);
-    expect(output.slice(-2)).toEqual(["ingress-a: ok", "ingress-b: ok"]);
+    expect(output.slice(-2)).toEqual([
+      "ingress-a: collector key added; bastion SSH login verified",
+      "ingress-b: collector key added; bastion SSH login verified",
+    ]);
+  });
+
+  it("reports access left on a node when the collector cannot log in", async () => {
+    const { fixture, save, options, output } = accessFixture([
+      "paris-monitor",
+      "berlin-monitor",
+    ]);
+    fixture.authorizations["paris-monitor"] = "present";
+    fixture.failedLogin = "berlin-monitor";
+    save();
+
+    await expect(
+      runSetupAccess({ ...options, nodes: ["paris", "berlin"] }, () => ({
+        ask: async () => "grant",
+        close() {},
+      })),
+    ).rejects.toThrow("1 of 2 nodes not set up");
+
+    expect(output).toContain(
+      "paris: collector key already present; bastion SSH login verified",
+    );
+    expect(output).toContain(
+      "berlin: collector key added; the node refused bastion's key: Permission denied (publickey).",
+    );
+    expect(output).toContain(
+      "Check ~/.ssh/authorized_keys as the listed SSH users: reader@192.0.2.3:22.",
+    );
+    expect(output).toContain("  ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample");
+    expect(
+      output.some((line) => line.startsWith("Collector key: SHA256:")),
+    ).toBe(true);
+  });
+
+  it("keeps the authorization result when the collector connection drops during verification", async () => {
+    const { fixture, save, options, output } = accessFixture([
+      "paris-monitor",
+      "berlin-monitor",
+    ]);
+    fixture.verificationExit = 255;
+    fixture.verificationOutput =
+      "ephor-verify paris-monitor 0\nephor-verify berlin-monitor 0";
+    save();
+
+    await expect(
+      runSetupAccess({ ...options, nodes: ["paris", "berlin"] }, () => ({
+        ask: async () => "grant",
+        close() {},
+      })),
+    ).rejects.toThrow("1 of 2 nodes not set up");
+
+    expect(output).toContain(
+      "paris: collector key added; bastion SSH login verified",
+    );
+    expect(output).toContain(
+      "berlin: collector key added; lost the SSH link to bastion before verification completed",
+    );
+    expect(output).toContain(
+      "Check ~/.ssh/authorized_keys as the listed SSH users: reader@192.0.2.3:22.",
+    );
+    expect(output).toContain(
+      "To revoke the collector's access, remove only the entry for this public key:",
+    );
   });
 
   it("uses the chosen local alias and keeps all node operations behind approval", async () => {

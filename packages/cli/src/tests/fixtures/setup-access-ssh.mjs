@@ -10,6 +10,7 @@ const fixture = JSON.parse(
 );
 let step;
 let output;
+let exitCode = 0;
 if (args.includes("-G")) {
   step = "resolve";
   output = fixture.destinations[target];
@@ -18,19 +19,34 @@ if (args.includes("-G")) {
   output = JSON.stringify({ nodes: fixture.nodes });
 } else if (target === "bastion" && command?.includes("ssh-keygen")) {
   step = "key";
-  output = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample";
+  if (fixture.keyError) {
+    exitCode = 1;
+    output = "";
+    process.stderr.write(`${fixture.keyError}\n`);
+  } else {
+    output = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample";
+  }
 } else if (target === "bastion" && command?.includes("ephor-verify")) {
   step = "verify";
-  output = fixture.nodes
-    .map(({ alias }) => `ephor-verify ${alias} 0`)
-    .join("\n");
+  exitCode = fixture.verificationExit ?? 0;
+  output =
+    fixture.verificationOutput ??
+    [...new Set(fixture.nodes.map(({ alias }) => alias))]
+      .map((alias) =>
+        alias === fixture.failedLogin
+          ? `ephor-verify ${alias} 255 Permission denied (publickey).\n`
+          : `ephor-verify ${alias} 0\n`,
+      )
+      .join("");
 } else if (target !== "bastion" && command?.includes("authorized_keys")) {
   step = "authorize";
-  output = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHost";
+  const authorization = fixture.authorizations?.[target] ?? "added";
+  output = `ephor-authorize ${authorization}\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHost`;
 }
 appendFileSync(
   join(directory, "ssh.jsonl"),
   `${JSON.stringify({ step, target, args })}\n`,
 );
-if (output === undefined) process.exitCode = 255;
-else process.stdout.write(`${output}\n`);
+process.exitCode = output === undefined ? 255 : exitCode;
+if (output !== undefined)
+  process.stdout.write(step === "verify" ? output : `${output}\n`);

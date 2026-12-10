@@ -483,6 +483,18 @@ that user. The helper requires direct SSH routes from your computer to
 the collector and to the chosen nodes. For `ProxyJump`, `ProxyCommand`,
 or an explicit node destination instead of an alias, configure access
 from the bastion manually.
+Publishing SSH profiles requires `flock` or `lockf` on the collector.
+If the collector already has a `~/.ssh/config`, put
+`Include ephor/*.conf` before its other directives and rerun `setup-access`.
+The helper creates the file when absent and leaves existing files untouched.
+
+If the collector already has SSH access, check it with
+`ephor check my_vps_node --probe system` before running the helper.
+`setup-access` reports the key change separately from the collector's
+login. If login verification fails, the key can still be on the node.
+The output names the account and public key to check in
+`~/.ssh/authorized_keys`; remove that entry only if you intend to revoke
+the collector's access.
 
 ### Check another public entry
 
