@@ -136,26 +136,32 @@ program
   .description(
     "Give the collector named in cli.yaml its own ssh access to its nodes, through yours",
   )
-  .argument("[nodes...]", "only these nodes instead of every node with ssh")
+  .argument("[nodes...]", "nodes to review and grant access to")
+  .option("--all", "review every node needing SSH access")
   .option(...CONFIG_OPTION)
-  .action(async (nodes: string[], options: { config?: string }) => {
-    const cliPath = cliFilePath(resolveConfigPath({ flag: options.config }));
-    const cli = readCliFile(cliPath);
-    if (cli === undefined) {
-      throw new UsageError(
-        `no ${cliPath}: setup-access gives the collector named there access ` +
-          "to its nodes; `ephor init --remote <host>` names one. A collector " +
-          "here uses this machine's own ssh, nothing to set up",
-      );
-    }
+  .action(
+    async (nodes: string[], options: { config?: string; all?: boolean }) => {
+      const configPath = resolveConfigPath({ flag: options.config });
+      const cliPath = cliFilePath(configPath);
+      const cli = readCliFile(cliPath);
+      if (cli === undefined) {
+        throw new UsageError(
+          `no ${cliPath}: setup-access gives the collector named there access ` +
+            "to its nodes; `ephor init --remote <host>` names one. A collector " +
+            "here uses this machine's own ssh, nothing to set up",
+        );
+      }
 
-    const { runSetupAccess } = await import("./commands/setup-access");
-    await runSetupAccess({
-      remote: cli.remote,
-      nodes,
-      print: (line) => void process.stdout.write(`${line}\n`),
-    });
-  });
+      const { runSetupAccess } = await import("./commands/setup-access");
+      await runSetupAccess({
+        remote: cli.remote,
+        configPath,
+        nodes,
+        all: options.all ?? false,
+        print: (line) => void process.stdout.write(`${line}\n`),
+      });
+    },
+  );
 
 const service = program
   .command("service")

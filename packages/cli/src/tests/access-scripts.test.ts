@@ -294,7 +294,10 @@ describe("the collector's ssh files", () => {
       { encoding: "utf8", env: { HOME, PATH: "/usr/bin:/bin" } },
     );
 
-    expect(destinationIn(resolved)).toEqual(access.destination);
+    expect(destinationIn(resolved)).toEqual({
+      ...access.destination,
+      route: undefined,
+    });
     expect(resolved).toContain("identityfile ~/.ssh/ephor/id_ed25519\n");
     expect(resolved).toMatch(/^userknownhostsfile .*\/achilles\.known_hosts$/m);
   });
@@ -312,6 +315,7 @@ describe("reading ssh -G", () => {
       hostname: "203.0.113.10",
       port: 2222,
       user: "bruce",
+      route: undefined,
     });
   });
 });

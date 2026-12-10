@@ -473,12 +473,16 @@ monitored machine, and a failed SSH login doesn't mean the public VPN
 port is unreachable. To observe the Linux machine running `serve` itself,
 use `local: true` instead of `ssh`. It reads Linux metrics only.
 
-If you use `ephor setup-access my_vps_node` to provision the bastion's key
-from your computer, configure the node with an alias known on your
-computer and verify the destination first. The helper does not copy
-`ProxyJump` routes: it expects the bastion to reach that SSH destination
-directly. If you need a more involved route, configure SSH from the
-bastion yourself and use the alias in the collector's YAML.
+If the bastion still needs access, run `ephor setup-access my_vps_node`
+from an interactive terminal on your computer. Name the nodes or pass
+`--all` to review all targets. Ephor checks the collector's alias against
+your local inventory, or asks you to enter the local alias if the node
+is only configured on the collector. Before granting access, review the
+displayed user, host and port for every node. The key can run commands as
+that user. The helper requires direct SSH routes from your computer to
+the collector and to the chosen nodes. For `ProxyJump`, `ProxyCommand`,
+or an explicit node destination instead of an alias, configure access
+from the bastion manually.
 
 ### Check another public entry
 
@@ -523,7 +527,7 @@ See the [full config example](examples/config.example.yaml) and the
 | `ephor serve` | Run scheduled checks and keep durable history. |
 | `ephor status` / `ephor watch` | Read the collector once or follow it interactively. |
 | `ephor ack <node>` | Suppress covered desktop notifications while you investigate. This doesn't change the verdict or mark journal entries as read. |
-| `ephor init --remote <ssh-host>` / `ephor setup-access [nodes...]` | Set up a trusted remote collector or give it its own SSH access for system checks. |
+| `ephor init --remote <ssh-host>` / `ephor setup-access <nodes...>` | Set up a trusted remote collector or review and grant it SSH access to named nodes (`--all` reviews all targets). |
 
 Run `ephor <command> --help` for options. Exit code `0` means the tool
 returned an answer, even if that answer reports a monitored problem.

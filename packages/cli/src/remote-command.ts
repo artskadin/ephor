@@ -13,6 +13,14 @@ interface RemoteCommandOptions {
   onStderrLine?: ((line: string) => void) | undefined;
   /** `ssh`; a test puts its own in place. */
   ssh?: string | undefined;
+  /** Setup uses the same direct route that the operator reviewed. */
+  destination?: SshDestination | undefined;
+}
+
+export interface SshDestination {
+  hostname: string;
+  port: number;
+  user: string;
 }
 
 interface RemoteCommandResult {
@@ -30,7 +38,7 @@ interface RemoteCommandResult {
 export function runOverSsh(
   options: RemoteCommandOptions,
 ): Promise<RemoteCommandResult> {
-  const { remote, command, timeoutMs, onStderrLine } = options;
+  const { remote, command, timeoutMs, onStderrLine, destination } = options;
 
   return new Promise((resolve) => {
     const child = spawn(
@@ -48,6 +56,30 @@ export function runOverSsh(
         "ServerAliveInterval=5",
         "-o",
         "ServerAliveCountMax=2",
+        ...(destination === undefined
+          ? []
+          : [
+              "-o",
+              `HostName=${destination.hostname}`,
+              "-o",
+              `User=${destination.user}`,
+              "-p",
+              String(destination.port),
+              "-o",
+              "CanonicalizeHostname=no",
+              "-o",
+              "StrictHostKeyChecking=yes",
+              "-o",
+              "ClearAllForwardings=yes",
+              "-o",
+              "ForwardAgent=no",
+              "-o",
+              "ForwardX11=no",
+              "-o",
+              "ProxyJump=none",
+              "-o",
+              "ProxyCommand=none",
+            ]),
         "--",
         remote,
         command,

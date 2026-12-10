@@ -1,7 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { runSetupAccess } from "../commands/setup-access";
 import { ephor } from "./run-binary";
 
 const directories: string[] = [];
@@ -39,6 +41,14 @@ describe("ephor access-targets", () => {
         "    host: 203.0.113.13",
         "    ssh: paris",
         "    enabled: false",
+        "  - name: local",
+        "    host: 203.0.113.14",
+        "    ssh: local",
+        "    local: true",
+        "  - name: no-system",
+        "    host: 203.0.113.15",
+        "    ssh: no-system",
+        "    probes: { system: { enabled: false } }",
         "",
       ].join("\n"),
     );
@@ -72,4 +82,288 @@ describe("ephor setup-access", () => {
     expect(run.code).toBe(2);
     expect(run.stderr).toContain("`ephor init --remote <host>` names one");
   });
+
+  it.each([
+    [[], "name the nodes to set up or use --all"],
+    [["--all", "paris"], "not both"],
+    [["paris"], "requires an interactive terminal"],
+  ] as const)(
+    "refuses %j before SSH in a non-interactive process",
+    async (args, reason) => {
+      const root = directory();
+      const config = join(root, "config.yaml");
+      const log = join(root, "ssh-called");
+      writeFileSync(
+        join(root, "cli.yaml"),
+        "remote: bastion\ntoken: synthetic\n",
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        join(root, "ssh"),
+        `#!/bin/sh\nprintf x > "${log}"\nexit 1\n`,
+        { mode: 0o755 },
+      );
+
+      const run = await ephor(["setup-access", "--config", config, ...args], {
+        PATH: root,
+      });
+
+      expect(run.code).toBe(2);
+      expect(run.stderr).toContain(reason);
+      expect(() => readFileSync(log)).toThrow();
+    },
+  );
+});
+
+const fakeSsh = fileURLToPath(
+  new URL("./fixtures/setup-access-ssh.mjs", import.meta.url),
+);
+
+function accessFixture(
+  writtenAliases: string[] = [],
+  nodes = [
+    { node: "paris", alias: "paris-monitor" },
+    { node: "berlin", alias: "berlin-monitor" },
+  ],
+) {
+  const root = directory();
+  const fixture = {
+    nodes,
+    destinations: {
+      bastion: "hostname 192.0.2.1\nuser collector\nport 22",
+      "paris-monitor": "hostname 192.0.2.2\nuser monitor\nport 2222",
+      "berlin-monitor": "hostname 192.0.2.3\nuser reader\nport 22",
+      shared: "hostname 192.0.2.4\nuser monitor\nport 2222",
+    },
+  };
+  const save = () =>
+    writeFileSync(join(root, "fixture.json"), JSON.stringify(fixture));
+  save();
+  const ssh = join(root, "ssh");
+  writeFileSync(
+    ssh,
+    `#!/bin/sh\nexec "${process.execPath}" "${fakeSsh}" "${root}" "$@"\n`,
+    { mode: 0o755 },
+  );
+  const configPath = join(root, "config.yaml");
+  if (writtenAliases.length > 0)
+    writeFileSync(
+      configPath,
+      `probes:\n  system: {}\nnodes:\n${writtenAliases.map((alias, index) => `  - name: ${fixture.nodes[index]?.node}\n    host: 192.0.2.${index + 2}\n    ssh: ${alias}\n`).join("")}`,
+    );
+  const output: string[] = [];
+  const calls = (): { step: string; args: string[]; target: string }[] =>
+    readFileSync(join(root, "ssh.jsonl"), "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  return {
+    fixture,
+    save,
+    output,
+    calls,
+    options: {
+      remote: "bastion",
+      ssh,
+      configPath,
+      nodes: ["paris"],
+      all: false,
+      print: (line: string) => output.push(line),
+    },
+  };
+}
+
+describe("reviewing SSH access before any write", () => {
+  it("reviews both nodes with a shared alias but authorizes and verifies it once", async () => {
+    const nodes = ["ingress-a", "ingress-b"];
+    const { options, calls, output } = accessFixture(
+      ["shared", "shared"],
+      nodes.map((node) => ({ node, alias: "shared" })),
+    );
+
+    await runSetupAccess({ ...options, nodes }, () => ({
+      ask: async () => {
+        expect(output).toContain(
+          "  ingress-a: shared → monitor@192.0.2.4:2222",
+        );
+        expect(output).toContain(
+          "  ingress-b: shared → monitor@192.0.2.4:2222",
+        );
+        expect(
+          calls().every(
+            ({ step }) => step === "resolve" || step === "inventory",
+          ),
+        ).toBe(true);
+        return "grant";
+      },
+      close() {},
+    }));
+
+    const writes = calls().filter(({ step }) =>
+      ["key", "authorize", "verify"].includes(step),
+    );
+    expect(writes.map(({ step, target }) => [step, target])).toEqual([
+      ["key", "bastion"],
+      ["authorize", "shared"],
+      ["verify", "bastion"],
+    ]);
+    const verification = writes
+      .at(-1)
+      ?.args.at(-1)
+      ?.split("\n")
+      .find(
+        (line) =>
+          line.startsWith("for alias in ") && line.includes('verify "$alias"'),
+      );
+    expect(verification?.match(/\bshared\b/g)).toEqual(["shared"]);
+    expect(output.slice(-2)).toEqual(["ingress-a: ok", "ingress-b: ok"]);
+  });
+
+  it("uses the chosen local alias and keeps all node operations behind approval", async () => {
+    const { options, calls, output } = accessFixture();
+    const prompts: string[] = [];
+    await runSetupAccess(options, () => ({
+      ask: async (question) => {
+        prompts.push(question);
+        expect(
+          calls().every(
+            ({ step }) => step === "resolve" || step === "inventory",
+          ),
+        ).toBe(true);
+        return prompts.length === 1 ? "paris-monitor" : "grant";
+      },
+      close() {},
+    }));
+
+    expect(prompts).toEqual([
+      "paris: enter its local SSH alias: ",
+      "Type grant to approve these destinations: ",
+    ]);
+    expect(output).toContain("Collector: bastion → collector@192.0.2.1:22");
+    expect(output).toContain("  paris: paris-monitor → monitor@192.0.2.2:2222");
+    const authorized = calls().filter(({ step }) => step === "authorize");
+    expect(authorized.map(({ target }) => target)).toEqual(["paris-monitor"]);
+    expect(authorized[0]?.args).toEqual(
+      expect.arrayContaining([
+        "HostName=192.0.2.2",
+        "User=monitor",
+        "-p",
+        "2222",
+        "StrictHostKeyChecking=yes",
+        "ForwardAgent=no",
+        "ProxyCommand=none",
+      ]),
+    );
+    const collectorCalls = calls().filter(
+      ({ target, step }) => target === "bastion" && step !== "resolve",
+    );
+    for (const { args } of collectorCalls) {
+      expect(args).toEqual(
+        expect.arrayContaining([
+          "HostName=192.0.2.1",
+          "ProxyJump=none",
+          "ProxyCommand=none",
+        ]),
+      );
+    }
+  });
+
+  it("rejects a proxied collector before reading the inventory", async () => {
+    const { fixture, save, options, calls } = accessFixture();
+    fixture.destinations.bastion += "\nproxyjump gateway";
+    save();
+
+    await expect(
+      runSetupAccess(options, () => ({
+        ask: async () => {
+          throw new Error("unexpected prompt");
+        },
+        close() {},
+      })),
+    ).rejects.toThrow("bastion uses an SSH proxy");
+
+    expect(calls().map(({ step, target }) => [step, target])).toEqual([
+      ["resolve", "bastion"],
+    ]);
+  });
+
+  it.each([
+    ["local alias mismatch", ["unexpected"], "grant", "does not match"],
+    ["confirmation cancelled", ["paris-monitor"], "yes", "cancelled"],
+    [
+      "SSH destination changed",
+      ["paris-monitor"],
+      "grant",
+      "destination changed",
+    ],
+    [
+      "remote inventory changed",
+      ["paris-monitor"],
+      "grant",
+      "inventory changed",
+    ],
+    [
+      "local inventory changed",
+      ["paris-monitor"],
+      "grant",
+      "local inventory changed",
+    ],
+  ] as const)(
+    "disallows writes when %s",
+    async (change, aliases, response, message) => {
+      const { options, fixture, save, calls } = accessFixture([...aliases]);
+      await expect(
+        runSetupAccess(options, () => ({
+          ask: async () => {
+            if (change === "SSH destination changed")
+              fixture.destinations["paris-monitor"] =
+                "hostname 192.0.2.5\nuser monitor\nport 2222";
+            if (change === "remote inventory changed")
+              fixture.nodes[0] = { node: "paris", alias: "unexpected" };
+            if (change === "local inventory changed")
+              writeFileSync(
+                options.configPath,
+                readFileSync(options.configPath, "utf8").replace(
+                  "ssh: paris-monitor",
+                  "ssh: unexpected",
+                ),
+              );
+            save();
+            return response;
+          },
+          close() {},
+        })),
+      ).rejects.toThrow(message);
+      expect(
+        calls().every(({ step }) => step === "resolve" || step === "inventory"),
+      ).toBe(true);
+    },
+  );
+
+  it.each([true, false])(
+    "reviews both selected nodes (all: %s)",
+    async (all) => {
+      const { options, calls } = accessFixture([
+        "paris-monitor",
+        "berlin-monitor",
+      ]);
+      const prompts: string[] = [];
+      await runSetupAccess(
+        { ...options, all, nodes: all ? [] : ["paris", "berlin"] },
+        () => ({
+          ask: async (question) => {
+            prompts.push(question);
+            return "grant";
+          },
+          close() {},
+        }),
+      );
+      expect(prompts).toHaveLength(1);
+      expect(
+        calls()
+          .filter(({ step }) => step === "authorize")
+          .map(({ target }) => target),
+      ).toEqual(["paris-monitor", "berlin-monitor"]);
+    },
+  );
 });

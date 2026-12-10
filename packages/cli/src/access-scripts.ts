@@ -1,4 +1,5 @@
-import { quoteForShell } from "./remote-command";
+import { isIP } from "node:net";
+import { quoteForShell, type SshDestination } from "./remote-command";
 
 // Under the collector's ~/.ssh: it and one Include line are all there is
 // to remove there; the nodes keep a line in authorized_keys each.
@@ -86,14 +87,10 @@ export function hostKeysIn(stdout: string): string[] {
     .map((match) => `${match[1]} ${match[2]}`);
 }
 
-interface SshDestination {
-  hostname: string;
-  port: number;
-  user: string;
-}
-
 /** From `ssh -G <alias>`: where this machine's ssh goes for the alias. */
-export function destinationIn(sshG: string): SshDestination | undefined {
+export function destinationIn(
+  sshG: string,
+): (SshDestination & { route: string | undefined }) | undefined {
   const values = new Map<string, string>();
   for (const line of sshG.split("\n")) {
     const [key, ...rest] = line.trim().split(" ");
@@ -103,9 +100,22 @@ export function destinationIn(sshG: string): SshDestination | undefined {
   const hostname = values.get("hostname");
   const port = Number(values.get("port"));
   const user = values.get("user");
-  if (!hostname || !user || !Number.isInteger(port)) return undefined;
+  if (
+    !hostname ||
+    (!ALIAS.test(hostname) &&
+      !(isIP(hostname) === 6 && !hostname.includes("%"))) ||
+    !user ||
+    !/^[a-z0-9_][a-z0-9_.-]*$/i.test(user) ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535
+  )
+    return undefined;
 
-  return { hostname, port, user };
+  const route = [values.get("proxyjump"), values.get("proxycommand")]
+    .filter((value) => value && value !== "none")
+    .join("\n");
+  return { hostname, port, user, route: route || undefined };
 }
 
 export interface NodeAccess {
