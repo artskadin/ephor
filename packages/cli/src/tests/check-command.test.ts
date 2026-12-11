@@ -98,8 +98,8 @@ describe("runCheck against an older serve", () => {
 
     expect(message).toContain(SAID);
     expect(message).toContain("bastion has ephor 0.0.0-old");
-    expect(message).toContain("ssh bastion npm i -g ephorate@");
-    expect(message).toContain("ssh bastion systemctl --user restart ephor");
+    expect(message).toContain("ssh -- bastion npm i -g ephorate@");
+    expect(message).toContain("ssh -- bastion systemctl --user restart ephor");
   });
 
   it("asks to restart a serve on this machine onto the new install", async () => {

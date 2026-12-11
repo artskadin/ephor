@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { ApiClient } from "../api-client";
 import {
@@ -17,7 +18,7 @@ describe("versions here and there", () => {
     expect(versionWarning("bastion", "0.1.0", "0.2.0")).toBe(
       "warning: bastion has ephor 0.1.0, this computer ephor 0.2.0. It " +
         "works, but keep them the same; update it on bastion:\n" +
-        "  ssh bastion npm i -g ephorate@0.2.0",
+        "  ssh -- bastion npm i -g ephorate@0.2.0",
     );
     expect(versionWarning("bastion", "1.0.0", "0.9.3")).toBe(
       "warning: bastion has ephor 1.0.0, this computer ephor 0.9.3. It " +
@@ -37,7 +38,7 @@ describe("versions here and there", () => {
 
     expect(text).toBe(
       "bastion has ephor 0.1.0, this computer ephor 0.2.0. Update it on " +
-        "bastion, then run this again:\n  ssh bastion npm i -g ephorate@0.2.0",
+        "bastion, then run this again:\n  ssh -- bastion npm i -g ephorate@0.2.0",
     );
   });
 
@@ -46,7 +47,7 @@ describe("versions here and there", () => {
     expect(incompatibilityText("bastion", undefined, "0.2.0")).toBe(
       "The version of ephor on bastion could not be read; this computer " +
         "has ephor 0.2.0. Update it on bastion, then run this again:\n" +
-        "  ssh bastion npm i -g ephorate@0.2.0",
+        "  ssh -- bastion npm i -g ephorate@0.2.0",
     );
   });
 
@@ -69,19 +70,61 @@ describe("versions here and there", () => {
     );
   });
 
-  // ssh took the address as typed; a shell must get it as one word.
-  it("keeps an ssh:// address as typed, and quotes an odd one", () => {
+  it("keeps an ssh:// address as typed", () => {
     expect(
       incompatibilityText("ssh://bruce@203.0.113.5:3948", "0.1.0", "0.2.0"),
-    ).toContain("ssh ssh://bruce@203.0.113.5:3948 npm i -g ephorate@0.2.0");
-    expect(incompatibilityText("my bastion", "0.1.0", "0.2.0")).toContain(
-      "ssh 'my bastion' npm i -g",
-    );
-    // Measured: zsh globs `[…]`, "no matches found".
-    expect(incompatibilityText("bruce@[::1]", "0.1.0", "0.2.0")).toContain(
-      "ssh 'bruce@[::1]' npm i -g",
-    );
+    ).toContain("ssh -- ssh://bruce@203.0.113.5:3948 npm i -g ephorate@0.2.0");
   });
+
+  it.each([
+    "my bastion",
+    "bruce@[::1]",
+    "-option",
+    "bastion; trailing",
+    "edge\r\u202ewest",
+  ])("uses instructions instead of a copyable SSH command for %j", (remote) => {
+    const text = incompatibleCollectorText({ remote }, "0.1.0", "0.2.0");
+    expect(text).toContain("log in over SSH and run `npm i -g ephorate@0.2.0`");
+    expect(text).toContain(
+      "log in over SSH and run `systemctl --user restart ephor`",
+    );
+    expect(text).not.toMatch(/^\s+ssh /m);
+    expect(text).not.toContain("\r");
+    expect(text).not.toContain("\u202e");
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "prints standalone SSH commands with an option separator",
+    () => {
+      const remote = "ssh://bruce@203.0.113.5:3948";
+      const text = incompatibleCollectorText({ remote }, "0.1.0", "0.2.0");
+      const commands = text
+        .split("\n")
+        .filter((line) => line.startsWith("  ssh "));
+      expect(commands).toHaveLength(2);
+      const args = execFileSync(
+        "/bin/sh",
+        ["-c", `ssh() { printf '<%s>\\n' "$@"; }\n${commands.join("\n")}`],
+        {
+          encoding: "utf8",
+        },
+      );
+      expect(args.trimEnd().split("\n")).toEqual([
+        "<-->",
+        `<${remote}>`,
+        "<npm>",
+        "<i>",
+        "<-g>",
+        "<ephorate@0.2.0>",
+        "<-->",
+        `<${remote}>`,
+        "<systemctl>",
+        "<--user>",
+        "<restart>",
+        "<ephor>",
+      ]);
+    },
+  );
 
   it("says nothing for a collector of this version, or of none said", () => {
     expect(collectorVersionWarning({}, "0.2.0", "0.2.0")).toBeUndefined();
@@ -95,7 +138,7 @@ describe("versions here and there", () => {
     expect(collectorVersionWarning({}, "0.1.0", "0.2.0", "linux")).toBe(
       "warning: the ephor serve here runs ephor 0.1.0, this command ephor " +
         "0.2.0: restart it to run this one:\n" +
-        "  systemctl --user restart ephor     (or stop it and `ephor serve` again)",
+        "  systemctl --user restart ephor\n  Or stop it and run `ephor serve` again.",
     );
     // Not Linux: a serve in a tab is stopped by hand.
     expect(collectorVersionWarning({}, "0.1.0", "0.2.0", "darwin")).toContain(
@@ -110,7 +153,9 @@ describe("versions here and there", () => {
   it("names the remote and its update for a collector elsewhere", () => {
     expect(
       collectorVersionWarning({ remote: "bastion" }, "0.1.0", "0.2.0"),
-    ).toContain("update it on bastion:\n  ssh bastion npm i -g ephorate@0.2.0");
+    ).toContain(
+      "update it on bastion:\n  ssh -- bastion npm i -g ephorate@0.2.0",
+    );
   });
 
   // A collector's answer goes into a command to copy: a version, or none.
@@ -133,20 +178,21 @@ describe("versions here and there", () => {
   it("adds the restart for a collector elsewhere that is older", () => {
     expect(
       collectorVersionWarning({ remote: "bastion" }, "0.1.0", "0.2.0"),
-    ).toContain("\n  ssh bastion systemctl --user restart ephor");
+    ).toContain("\n  ssh -- bastion systemctl --user restart ephor");
   });
 
-  it("does not call a collector on another host the serve here", () => {
+  it("shows both HTTPS versions without picking a prerelease to install", () => {
     const warning = collectorVersionWarning(
-      { apiUrl: "http://198.51.100.7:31556" },
-      "0.1.0",
-      "0.2.0",
+      { apiUrl: "https://198.51.100.7:31556" },
+      "1.0.0-rc10",
+      "1.0.0-rc2",
     );
 
-    expect(warning).toContain(
-      "the collector at http://198.51.100.7:31556 runs ephor 0.1.0",
+    expect(warning).toBe(
+      "warning: the collector at https://198.51.100.7:31556 runs ephor 1.0.0-rc10, " +
+        "this command ephor 1.0.0-rc2. It works, but keep them the same: " +
+        "install the newer version on the older side. If you update the collector, restart its serve.",
     );
-    expect(warning).not.toContain("here");
   });
 
   it("uses the address without its path in warnings and incompatibility errors", () => {
@@ -210,7 +256,7 @@ describe("incompatibleCollectorText", () => {
       "1.0.0",
     );
 
-    expect(text).toContain("ssh bastion npm i -g ephorate@1.0.0");
-    expect(text).toContain("ssh bastion systemctl --user restart ephor");
+    expect(text).toContain("ssh -- bastion npm i -g ephorate@1.0.0");
+    expect(text).toContain("ssh -- bastion systemctl --user restart ephor");
   });
 });

@@ -1,6 +1,8 @@
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { UsageError } from "./exit-code";
+import { terminalText } from "./render/journal-text";
+import { posixShellWord } from "./shell-hints";
 
 interface TokenSources {
   environment: Readonly<Record<string, string | undefined>>;
@@ -80,10 +82,11 @@ export function looseModeWarning(
   if (platform === "win32") return undefined;
   if ((mode & 0o077) === 0) return undefined;
 
-  return (
-    `${path} is readable by others (mode ${mode.toString(8)}): ` +
-    `chmod 600 ${path}`
-  );
+  const warning = `${terminalText(path)} is readable by others (mode ${mode.toString(8)})`;
+  const word = posixShellWord(path);
+  return word === undefined
+    ? `${warning}: set its permissions to read and write for the owner only`
+    : `${warning}: in a POSIX shell, run:\n  chmod -- 600 ${word}`;
 }
 
 function isMissing(error: unknown): boolean {

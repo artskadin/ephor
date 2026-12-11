@@ -13,6 +13,8 @@ import { createServer } from "node:net";
 import { endianness, homedir, userInfo } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import { UsageError } from "../exit-code";
+import { terminalText } from "../render/journal-text";
+import { posixShellWord } from "../shell-hints";
 import { findToken, tokenPath } from "../token";
 import { accepts, INCOMPATIBLE_API_BIND, tunnelAcceptsBind } from "../tunnel";
 import {
@@ -397,12 +399,15 @@ export async function runServiceInstall(
   );
   print(await lingerLine());
   print("");
-  print(`  its log            tail -f ${log}`);
-  print("  after an upgrade   systemctl --user restart ephor");
+  const logWord = posixShellWord(log);
   print(
-    "  stop it            systemctl --user stop ephor   (until the next boot)",
+    logWord === undefined
+      ? "  its log            open serve.log in the Ephor state directory"
+      : `  to follow its log in a POSIX shell:\n    tail -f -- ${logWord}`,
   );
-  print("  remove it          ephor service uninstall");
+  print("  after an upgrade, restart:\n    systemctl --user restart ephor");
+  print("  to stop it until the next boot:\n    systemctl --user stop ephor");
+  print("  to remove it:\n    ephor service uninstall");
 }
 
 function requireUnchangedConfig(configPath: string, hash: string): void {
@@ -521,8 +526,8 @@ async function lingerLine(): Promise<string> {
     return "linger: on, so it runs while you are logged out and starts on boot";
   }
   return (
-    `linger is off and could not be turned on (${enabled.stderr.trim()}): ` +
-    `the service stops when you log out. Ask an admin: sudo loginctl enable-linger ${user}`
+    `linger is off and could not be turned on (${terminalText(enabled.stderr.trim())}): ` +
+    `the service stops when you log out. Ask an admin to enable lingering for ${terminalText(user)}.`
   );
 }
 

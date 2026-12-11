@@ -129,7 +129,7 @@ function withService(
         : []),
       'if [ "$1" = service ]; then',
       options.failure === undefined
-        ? `  touch "${installed}" && printf '%s\\n' 'ephor serve runs as a service' 'linger: enabled'; exit $?`
+        ? `  touch "${installed}" && printf '%s\\n' 'ephor serve runs as a service' 'linger: enabled' '  tail -f -- "/fixture/service log"'; exit $?`
         : `  printf '%s\\n' "${options.failure}" >&2; exit 2`,
       "fi",
       'if [ "$1" = api-access ] && [ "$2" = --running-service ]; then',
@@ -455,6 +455,14 @@ describe("ephor init --remote", () => {
       withService(environment),
     );
     expect(init.code).toBe(0);
+    expect(init.stdout).toContain(
+      "Service output from bastion (sign in over SSH to manage the service there):\n" +
+        "If you copy a command from this output, omit the host prefix.\n" +
+        "bastion: ephor serve runs as a service\n",
+    );
+    expect(init.stdout).toContain(
+      'bastion:   tail -f -- "/fixture/service log"\n',
+    );
     expect(init.stdout).toContain(
       "verified the service's API listener at bastion",
     );
@@ -904,7 +912,7 @@ describe("ephor init --remote", () => {
     );
     expect(collector.requests).toHaveLength(0);
     expect(run.stderr).toContain(
-      "export EPHOR_CONFIG=<its path> on the first line of ~/.bashrc there",
+      "export the EPHOR_CONFIG variable with that config's path on the first line of ~/.bashrc there",
     );
     expect(() => statSync(join(there, "token"))).toThrow();
     expect(() => statSync(join(here, "cli.yaml"))).toThrow();
@@ -1102,7 +1110,9 @@ syncBuiltinESMExports();
     expect(run.stderr).toContain(
       `not done yet:\n  - no nodes in bastion:${join(there, "config.yaml")}: list yours there`,
     );
-    expect(run.stderr).toContain("run `ephor init --remote bastion` again");
+    expect(run.stderr).toContain(
+      "retry `ephor init --remote` with the same arguments",
+    );
     expect(existsSync(join(here, "cli.yaml"))).toBe(false);
   });
 
@@ -1168,7 +1178,7 @@ syncBuiltinESMExports();
 
     expect(run.code).toBe(2);
     expect(run.stdout).toContain(
-      `bastion has ephor 0.0.0-older, this computer ephor ${VERSION}. Update it on bastion, then run this again:\n  ssh bastion npm i -g ephorate@${VERSION}\n`,
+      `bastion has ephor 0.0.0-older, this computer ephor ${VERSION}. Update it on bastion, then run this again:\n  ssh -- bastion npm i -g ephorate@${VERSION}\n`,
     );
   });
 
@@ -1196,7 +1206,7 @@ syncBuiltinESMExports();
 
     expect(run.code).toBe(0);
     expect(run.stdout).toContain(
-      `warning: bastion has ephor 0.0.0-older, this computer ephor ${VERSION}. It works, but keep them the same; update it on bastion:\n  ssh bastion npm i -g ephorate@${VERSION}`,
+      `warning: bastion has ephor 0.0.0-older, this computer ephor ${VERSION}. It works, but keep them the same; update it on bastion:\n  ssh -- bastion npm i -g ephorate@${VERSION}`,
     );
   });
 

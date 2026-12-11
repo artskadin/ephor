@@ -86,7 +86,7 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
       `${remoteText} has no API token beside ${terminalText(initialAccess.configPath)}, and port ` +
         `${initialAccess.apiPort} already has a listener. Check what runs there. ` +
         `If it is \`ephor serve\` with another config, on ${remoteText} export ` +
-        `EPHOR_CONFIG=<its path> ${BASHRC_FIRST_LINE}; then run this again`,
+        `the EPHOR_CONFIG variable with that config's path ${BASHRC_FIRST_LINE}; then run this again`,
     );
   }
 
@@ -116,12 +116,12 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
   }
 
   if (options.environmentApiUrl) {
-    throw unfinishedSetup(remote, [
+    throw unfinishedSetup([
       "unset the local EPHOR_API_URL: it overrides the connection in cli.yaml",
     ]);
   }
   if (options.environmentToken && options.environmentToken !== token) {
-    throw unfinishedSetup(remote, [
+    throw unfinishedSetup([
       "the local EPHOR_TOKEN overrides cli.yaml and differs from the remote token; unset it and retry",
     ]);
   }
@@ -129,7 +129,7 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
   print("SSH access to monitored nodes was not changed.");
   if (access.nodes === 0 || access.nodes === null) {
     const configLocation = `${remoteText}:${terminalText(access.configPath)}`;
-    throw unfinishedSetup(remote, [
+    throw unfinishedSetup([
       access.nodes === 0
         ? `no nodes in ${configLocation}: list yours there after logging in over SSH`
         : `${configLocation} has invalid YAML or a malformed nodes list: fix it there`,
@@ -152,18 +152,17 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
     serviceBefore.service === "listener-occupied" ||
     serviceBefore.service === undefined
   )
-    requireVerifiedService(remote, access, serviceBefore);
-  requireSameSettings(remote, access, serviceBefore);
+    requireVerifiedService(access, serviceBefore);
+  requireSameSettings(access, serviceBefore);
   const service = await installService(options, access);
-  if (service.kind === "failed")
-    throw unfinishedSetup(remote, [service.reason]);
+  if (service.kind === "failed") throw unfinishedSetup([service.reason]);
   let collectorStatus: string;
   if (service.kind === "installed") {
     const verified = await askForAccess(options, {
       configPath: access.configPath,
       verifyService: true,
     });
-    requireVerifiedService(remote, access, verified);
+    requireVerifiedService(access, verified);
     for (const line of service.lines) print(line);
     collectorStatus = `verified the service's API listener at ${remoteText}:${TUNNEL_LOOPBACK}:${access.apiPort}. Run \`ephor status\` to check API login over SSH.`;
   } else {
@@ -171,14 +170,14 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
       configPath: access.configPath,
       checkListener: true,
     });
-    requireSameSettings(remote, access, manualAccess);
+    requireSameSettings(access, manualAccess);
     if (
       manualAccess.apiOccupied &&
       (existing === undefined ||
         existing.apiPort !== access.apiPort ||
         existing.token !== token)
     ) {
-      throw unfinishedSetup(remote, [
+      throw unfinishedSetup([
         `port ${access.apiPort} already has a listener on ${remoteText}; cannot verify it without a managed service`,
       ]);
     }
@@ -208,7 +207,6 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
 }
 
 function requireVerifiedService(
-  remote: string,
   access: RemoteAccess,
   verified: RemoteAccess,
 ): void {
@@ -222,40 +220,30 @@ function requireVerifiedService(
     "service-unverified": "could not verify the running ephor.service process",
   };
   if (verified.service !== "verified") {
-    throw unfinishedSetup(remote, [
-      problems[verified.service ?? "service-unverified"],
-    ]);
+    throw unfinishedSetup([problems[verified.service ?? "service-unverified"]]);
   }
-  requireSameSettings(remote, access, verified);
+  requireSameSettings(access, verified);
 }
 
-function requireSameSettings(
-  remote: string,
-  before: RemoteAccess,
-  after: RemoteAccess,
-): void {
+function requireSameSettings(before: RemoteAccess, after: RemoteAccess): void {
   if (
     before.configPath !== after.configPath ||
     before.configHash !== after.configHash ||
     before.apiPort !== after.apiPort ||
     before.token !== after.token
   ) {
-    throw unfinishedSetup(remote, [
+    throw unfinishedSetup([
       "the collector's config, API port or token changed during service setup",
     ]);
   }
 }
 
-function unfinishedSetup(remote: string, problems: string[]): UsageError {
-  const retry =
-    terminalText(remote) === remote
-      ? `run \`ephor init --remote ${remote}\` again`
-      : "retry `ephor init --remote` with the same SSH destination";
+function unfinishedSetup(problems: string[]): UsageError {
   return new UsageError(
     [
       "not done yet:",
       ...problems.map((item) => `  - ${item}`),
-      `the lines above say why; then ${retry}`,
+      "the lines above say why; then retry `ephor init --remote` with the same arguments",
     ].join("\n"),
   );
 }
@@ -286,6 +274,12 @@ async function installService(
       (line) =>
         `${remoteText}: ${terminalText(redactToken(line, access.token ?? ""))}`,
     );
+  if (lines.length > 0) {
+    lines.unshift(
+      `Service output from ${remoteText} (sign in over SSH to manage the service there):`,
+      "If you copy a command from this output, omit the host prefix.",
+    );
+  }
   if (result.code === 0) return { kind: "installed", lines };
   for (const line of lines) print(line);
 

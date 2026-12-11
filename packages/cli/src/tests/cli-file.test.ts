@@ -75,7 +75,7 @@ describe("readCliFile", () => {
     write("remote: bastion\ntoken: secret\n", 0o644);
 
     expect(readCliFile(path)?.warning).toBe(
-      `${path} is readable by others (mode 644): chmod 600 ${path}`,
+      `${path} is readable by others (mode 644): in a POSIX shell, run:\n  chmod -- 600 ${path}`,
     );
   });
 

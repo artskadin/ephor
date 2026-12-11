@@ -1,5 +1,5 @@
 import { isLoopbackHostname } from "./client-config";
-import { quoteForShell, runOverSsh } from "./remote-command";
+import { runOverSsh } from "./remote-command";
 import { terminalText } from "./render/journal-text";
 import { VERSION } from "./version";
 
@@ -63,8 +63,8 @@ export function collectorVersionWarning(
   if (apiUrl !== undefined && !isLoopback(apiUrl)) {
     return (
       `warning: the collector at ${displayApiUrl} runs ephor ${there}, this command ` +
-      `ephor ${here}. It works, but keep them the same: npm i -g ` +
-      "ephorate@<the newer> on the older one, and restart its serve"
+      `ephor ${here}. It works, but keep them the same: ` +
+      "install the newer version on the older side. If you update the collector, restart its serve."
     );
   }
 
@@ -118,16 +118,17 @@ export function restartHereLine(
   platform: NodeJS.Platform = process.platform,
 ): string {
   return platform === "linux"
-    ? "  systemctl --user restart ephor     (or stop it and `ephor serve` again)"
+    ? "  systemctl --user restart ephor\n  Or stop it and run `ephor serve` again."
     : "  stop it (Ctrl-C in its tab) and run `ephor serve` again";
 }
 
 /** Installed but not restarted, a serve there runs the old code. */
 export function restartThereLine(remote: string): string {
-  if (terminalText(remote) !== remote) {
+  const ssh = sshCommandForHint(remote);
+  if (ssh === undefined) {
     return "  log in over SSH and run `systemctl --user restart ephor` if it runs as a service";
   }
-  return `  ssh ${shellWord(remote)} systemctl --user restart ephor     (its service, if it runs as one)`;
+  return `  If it runs as a service, restart it:\n  ${ssh} systemctl --user restart ephor`;
 }
 
 /**
@@ -186,21 +187,22 @@ function levelling(
     };
   }
   // npm sits beside the node that runs ephor there.
-  const remoteText = terminalText(remote);
+  const ssh = sshCommandForHint(remote);
   return {
-    where: remoteText,
+    where: terminalText(remote),
     command:
-      remoteText === remote
-        ? `ssh ${shellWord(remote)} npm i -g ephorate@${here}`
+      ssh !== undefined
+        ? `${ssh} npm i -g ephorate@${here}`
         : `log in over SSH and run \`npm i -g ephorate@${here}\` there`,
   };
 }
 
-// The address ssh already reached it by, as typed: an alias, user@host or
-// ssh://user@host:port. Not `[` `]` (an IPv6 address): measured, zsh globs
-// them, "no matches found".
-function shellWord(remote: string): string {
-  return /^[\w@.:/-]+$/.test(remote) ? remote : quoteForShell(remote);
+// The same literal word in POSIX shells, PowerShell and cmd. Use prose
+// for destinations that would need shell-specific quoting.
+function sshCommandForHint(remote: string): string | undefined {
+  return /^[a-z0-9_.+][a-z0-9_.+:/@-]*$/i.test(remote)
+    ? `ssh -- ${remote}`
+    : undefined;
 }
 
 function isLoopback(apiUrl: string): boolean {

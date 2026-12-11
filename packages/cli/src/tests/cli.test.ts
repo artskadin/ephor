@@ -192,8 +192,8 @@ describe("ephor status", () => {
     const open = await ephor(["status", "--json"], environment);
     expect(open.code).toBe(0);
     expect(open.stderr).toBe(
-      `warning: ${join(directory, "token")} is readable by others (mode 644): ` +
-        `chmod 600 ${join(directory, "token")}\n`,
+      `warning: ${join(directory, "token")} is readable by others (mode 644): in a POSIX shell, run:\n` +
+        `  chmod -- 600 ${join(directory, "token")}\n`,
     );
   });
 
@@ -645,7 +645,7 @@ describe("ephor check with nothing serving on the remote", () => {
     expect(run.code).toBe(2);
     expect(run.stderr).toContain("bastion: error: unknown option '--skip'");
     expect(run.stderr).toContain("bastion has ephor 0.0.0-old");
-    expect(run.stderr).toContain("ssh bastion npm i -g ephorate@");
+    expect(run.stderr).toContain("ssh -- bastion npm i -g ephorate@");
   });
 
   // Its JSON parses as a check, but would draw rows with no names.
