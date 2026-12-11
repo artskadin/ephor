@@ -821,6 +821,107 @@ describe("ephor init --remote", () => {
     expect(statSync(join(here, "cli.yaml")).mode & 0o777).toBe(0o600);
   });
 
+  it
+    .runIf(process.platform !== "win32")
+    .each(["published", "interrupted", "lock-interrupted"] as const)(
+    "stages private client settings before the first byte with umask 000 (%s)",
+    async (outcome) => {
+      const { here, environment } = setup({ apiPort: await nobodyServing() });
+      const path = join(here, "cli.yaml");
+      const previous = "remote: bastion\ntoken: previous-fixture-token\n";
+      if (outcome !== "published") {
+        writeFileSync(path, previous);
+        chmodSync(path, 0o644);
+      }
+
+      const preload = join(here, "inspect-publication.cjs");
+      const evidence = join(here, "stage.json");
+      const lockEvidence = join(here, "lock-mode");
+      const lockPath = join(here, ".cli.yaml.lock");
+      writeFileSync(
+        preload,
+        `
+const fs = require("node:fs");
+const { basename, dirname, join, relative } = require("node:path");
+const { syncBuiltinESMExports } = require("node:module");
+const clientDirectory = fs.realpathSync(${JSON.stringify(here)});
+const { openSync, writeFileSync, renameSync } = fs;
+let staged;
+let descriptor;
+process.umask(0);
+fs.openSync = (path, ...args) => {
+  const interruptLock = ${outcome === "lock-interrupted"} &&
+    typeof path === "string" && basename(path) === ".cli.yaml.lock" && args[0] === "wx";
+  const previousMask = interruptLock ? process.umask(0o700) : undefined;
+  const fd = openSync(path, ...args);
+  if (interruptLock) {
+    process.umask(previousMask);
+    writeFileSync(${JSON.stringify(lockEvidence)}, String(fs.fstatSync(fd).mode & 0o777));
+    process.kill(process.pid, "SIGKILL");
+  }
+  if (typeof path === "string" && basename(path) === "cli.yaml" &&
+      relative(clientDirectory, dirname(path)).startsWith(".ephor-cli-") && args[0] === "wx") {
+    staged = path;
+    descriptor = fd;
+  }
+  return fd;
+};
+fs.writeFileSync = (destination, ...args) => {
+  if (typeof destination === "number" && destination === descriptor) {
+    const stat = fs.fstatSync(descriptor);
+    writeFileSync(${JSON.stringify(evidence)}, JSON.stringify({
+      fileMode: stat.mode & 0o777,
+      directoryMode: fs.statSync(dirname(staged)).mode & 0o777,
+      size: stat.size,
+    }));
+  }
+  return writeFileSync(destination, ...args);
+};
+fs.renameSync = (source, destination) => {
+  if (${outcome === "interrupted"} && source === staged && destination === join(clientDirectory, "cli.yaml"))
+    process.kill(process.pid, "SIGKILL");
+  return renameSync(source, destination);
+};
+syncBuiltinESMExports();
+`,
+      );
+
+      const run = await ephor(["init", "--remote", "bastion"], {
+        ...environment,
+        NODE_OPTIONS: `--require=${JSON.stringify(preload)}`,
+      });
+
+      expect(JSON.parse(readFileSync(evidence, "utf8"))).toEqual({
+        fileMode: 0o600,
+        directoryMode: 0o700,
+        size: 0,
+      });
+      if (outcome !== "published") {
+        expect(run.code).toBe(-1);
+        expect(readFileSync(path, "utf8")).toBe(previous);
+        expect(statSync(path).mode & 0o777).toBe(0o644);
+        const publishedLock = existsSync(lockPath);
+        if (outcome === "lock-interrupted")
+          expect(readFileSync(lockEvidence, "utf8")).toBe("0");
+        const retry = await ephor(["init", "--remote", "bastion"], environment);
+        expect(retry.code, retry.stderr).toBe(0);
+        expect(publishedLock).toBe(outcome === "interrupted");
+        expect(statSync(lockPath).mode & 0o777).toBe(0o600);
+        expect(parse(readFileSync(path, "utf8"))).toMatchObject({
+          token: TOKEN,
+        });
+        expect(statSync(path).mode & 0o777).toBe(0o600);
+      } else {
+        expect(run.code, run.stderr).toBe(0);
+        expect(parse(readFileSync(path, "utf8"))).toMatchObject({
+          token: TOKEN,
+        });
+        expect(statSync(path).mode & 0o777).toBe(0o600);
+      }
+    },
+    10_000,
+  );
+
   it.each([false, true])(
     "keeps the local client unchanged with an empty inventory and occupied port (existing: %s)",
     async (hasClient) => {

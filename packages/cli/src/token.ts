@@ -47,7 +47,7 @@ export function findToken(sources: TokenSources): FoundToken | undefined {
  * A file holding a secret: its text, and a warning when others can read
  * it. `undefined` when it does not exist; any other failure is said.
  */
-export function readPrivateFile(
+function readPrivateFile(
   path: string,
   platform?: NodeJS.Platform | undefined,
 ): { text: string; warning?: string | undefined } | undefined {
@@ -72,7 +72,7 @@ export function readPrivateFile(
 
 // As ssh does with a key: a secret others can read is said out loud, but
 // not refused; Windows has no such mode bits.
-function looseModeWarning(
+export function looseModeWarning(
   path: string,
   mode: number,
   platform: NodeJS.Platform = process.platform,

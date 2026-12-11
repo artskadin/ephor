@@ -1,10 +1,7 @@
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { DEFAULT_API_PORT } from "@ephorate/core";
-import { stringify } from "yaml";
+import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { redactToken } from "../api-client";
-import { cliFilePath, readCliFile } from "../cli-file";
+import { cliFilePath, inspectCliFile, saveCliFile } from "../cli-file";
 import { UsageError } from "../exit-code";
 import {
   BASHRC_FIRST_LINE,
@@ -65,7 +62,8 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
   const { remote, configPath, print } = options;
   const cliPath = cliFilePath(configPath);
 
-  const existing = readExisting(cliPath);
+  const previous = inspectCliFile(cliPath);
+  const existing = previous.existing?.config;
   if (existing !== undefined && existing.remote !== remote) {
     throw new UsageError(
       `${cliPath} already names ${existing.remote}: remove it to point at ${remote}`,
@@ -180,31 +178,16 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
     collectorStatus = `API connection on ${remote} not verified: start or check \`ephor serve\` there`;
   }
 
-  if (
-    existing !== undefined &&
-    existing.token === token &&
-    existing.apiPort === access.apiPort
-  ) {
+  const saved = saveCliFile(previous, {
+    remote,
+    token,
+    apiPort: access.apiPort,
+  });
+  if (saved === "kept") {
     print(`kept ${cliPath}: it already points here at ${remote}`);
   } else {
-    mkdirSync(dirname(cliPath), { recursive: true, mode: 0o700 });
-    writeFileSync(
-      cliPath,
-      stringify({
-        remote,
-        token,
-        ...(access.apiPort === DEFAULT_API_PORT
-          ? {}
-          : { apiPort: access.apiPort }),
-      }),
-    );
-    print(
-      `${existing === undefined ? "created" : "updated"} ${cliPath}: ` +
-        `local client configured for ${remote}`,
-    );
+    print(`${saved} ${cliPath}: ` + `local client configured for ${remote}`);
   }
-  // `mode` on a write applies only when the file is created.
-  chmodSync(cliPath, 0o600);
   if (existing?.warning !== undefined) {
     print(`${cliPath}: now readable by you only, as the token in it must be`);
   }
@@ -511,16 +494,4 @@ async function runThere(
     );
   }
   throw new UsageError(`on ${remote}: ${said}`);
-}
-
-/** A file that will not parse is in the way, not a reason to stop blind. */
-function readExisting(cliPath: string): ReturnType<typeof readCliFile> {
-  try {
-    return readCliFile(cliPath);
-  } catch (error) {
-    throw new UsageError(
-      `${error instanceof Error ? error.message : String(error)}: remove it ` +
-        "and run this again",
-    );
-  }
 }

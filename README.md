@@ -353,6 +353,19 @@ system metrics.
    The tunnel reaches `127.0.0.1` on the bastion; an IPv6-only `api.bind`
    such as `::1` is rejected before restarting the service.
 
+   On POSIX, `cli.yaml` is written with owner-only permissions from its
+   first byte and published atomically. Ephor checks POSIX ownership and
+   write permissions, rejects macOS ACL allow entries, and refuses a
+   symlink in place of `cli.yaml` or its containing directory. Leave
+   `.cli.yaml.lock` in place; concurrent updates use it for an OS lock.
+   Tightening permissions does not revoke copies
+   of the token; rotate it if it may have been exposed. On Windows, keep
+   `cli.yaml` in a directory with a private ACL: Ephor does not validate
+   Windows ACLs. The file system must support hard links to create
+   `cli.yaml` and its lock file, and atomic rename for updates. Updates
+   also require file locks visible to all writers; do not put `cli.yaml`
+   on an NFS mount with `nolock`.
+
 ### C. Confirm the move
 
 **On a systemd bastion**, `systemctl --user status ephor` should show an
