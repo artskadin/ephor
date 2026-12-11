@@ -18,8 +18,8 @@ import type {
   RemovedAcknowledgementResponse,
   StateResponse,
 } from "@ephorate/core";
-import { ApiClient, ApiError } from "./api-client";
-import { openTunnel, type Tunnel } from "./tunnel";
+import { ApiClient } from "./api-client";
+import { openTunnel, TUNNEL_LOOPBACK } from "./tunnel";
 
 interface RemoteCollectorOptions {
   remote: string;
@@ -32,15 +32,14 @@ interface RemoteCollectorOptions {
 }
 
 /**
- * The collector on another machine, through an ssh tunnel opened at the
- * first request and again after ssh died: `watch` outlives a dropped link.
+ * The agent opens its SSH pipe on demand, and replaces it on a later
+ * request if it closes.
  */
 export class RemoteCollector {
   /** Not loopback, so `check` never takes a dead remote for no daemon. */
   readonly apiUrl: string;
   readonly remote: string;
-  private tunnel: Tunnel | undefined;
-  private opening: Promise<Tunnel> | undefined;
+  private connection: { agent: Agent; client: ApiClient } | undefined;
 
   constructor(private readonly options: RemoteCollectorOptions) {
     this.apiUrl = `ssh://${options.remote}`;
@@ -101,52 +100,33 @@ export class RemoteCollector {
   }
 
   close(): void {
-    this.tunnel?.close();
-    this.tunnel = undefined;
+    this.connection?.agent.destroy();
+    this.connection = undefined;
   }
 
-  // Measured: right after ssh dies, before its exit is seen, the tunnel
-  // still reads open. The request never left: once more, a POST too.
   private async call<T>(
     request: (client: ApiClient) => Promise<T>,
   ): Promise<T> {
-    const tunnel = await this.openTunnel();
-
-    try {
-      return await request(this.clientThrough(tunnel));
-    } catch (error) {
-      if (!(error instanceof ApiError && error.failure === "link-closed")) {
-        throw error;
-      }
-      tunnel.close();
-      if (this.tunnel === tunnel) this.tunnel = undefined;
-
-      return request(this.clientThrough(await this.openTunnel()));
+    if (this.connection === undefined) {
+      const {
+        remote,
+        remotePort,
+        token,
+        tokenSource,
+        open = openTunnel,
+      } = this.options;
+      const agent = open({ remote, remotePort });
+      this.connection = {
+        agent,
+        client: new ApiClient({
+          apiUrl: `http://${TUNNEL_LOOPBACK}:${remotePort}`,
+          token,
+          tunnel: { remote, tokenSource, agent },
+        }),
+      };
     }
-  }
-
-  private clientThrough(tunnel: Tunnel): ApiClient {
-    const { remote, remotePort, token, tokenSource } = this.options;
-
-    return new ApiClient({
-      apiUrl: tunnel.url,
-      token,
-      tunnel: { remote, remotePort, tokenSource },
-    });
-  }
-
-  // One tunnel at a time: `watch` polls while a slow ssh is still opening.
-  private async openTunnel(): Promise<Tunnel> {
-    if (this.tunnel?.isOpen()) return this.tunnel;
-
-    this.opening ??= (this.options.open ?? openTunnel)({
-      remote: this.options.remote,
-      remotePort: this.options.remotePort,
-    }).finally(() => {
-      this.opening = undefined;
-    });
-    this.tunnel = await this.opening;
-
-    return this.tunnel;
+    return request(this.connection.client);
   }
 }
+
+import type { Agent } from "node:http";

@@ -36,20 +36,19 @@ async function checkWith(client: CollectorClient): Promise<string[]> {
   return notes;
 }
 
-describe("runCheck with a refused connection", () => {
-  // Measured: a tunnel's ssh killed mid-POST reads as refused.
-  it("does not run it again over ssh when the remote daemon answers after", async () => {
-    const failure = await checkWith({
-      ...refusingClient("ssh://bastion"),
-      remote: "bastion",
-      state: () => Promise.resolve({ now: 0, nodes: [] }),
-    }).catch((error: unknown) => error);
-
-    expect(failure).toBeInstanceOf(UsageError);
-    expect((failure as Error).message).toBe(
-      "lost the ssh link to bastion during the check: it goes on there, " +
-        "and `ephor status` shows it once done",
+describe("runCheck with a failed connection", () => {
+  it("does not run it again if the remote request may have arrived", async () => {
+    const failure = new ApiError(
+      "unreachable",
+      "the ssh channel closed after the request",
     );
+    await expect(
+      checkWith({
+        ...refusingClient("ssh://bastion"),
+        remote: "bastion",
+        check: () => Promise.reject(failure),
+      }),
+    ).rejects.toBe(failure);
   });
 
   it("does not run the probes here for a collector elsewhere", async () => {

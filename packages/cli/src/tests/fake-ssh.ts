@@ -8,6 +8,11 @@ const SCRIPT = fileURLToPath(
   new URL("./fixtures/fake-ssh.mjs", import.meta.url),
 );
 
+export const fakeSshCommand = {
+  file: process.execPath,
+  args: [SCRIPT, "ephor-test-pipe"],
+};
+
 /**
  * A directory holding an executable `ssh` that runs the stand-in: first
  * on a child's PATH, it is the `ssh` the tunnel spawns.

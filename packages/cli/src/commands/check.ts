@@ -108,12 +108,6 @@ async function checkThroughDaemon(
     }
 
     if (client.remote !== undefined) {
-      if (await isServing(client)) {
-        throw new UsageError(
-          `lost the ssh link to ${client.remote} during the check: it goes ` +
-            "on there, and `ephor status` shows it once done",
-        );
-      }
       options.note(
         `no \`ephor serve\` on ${client.remote}: ran once there over ssh, nothing recorded`,
       );
@@ -154,19 +148,6 @@ async function olderServeMessage(
     `${serveError}\nThat \`ephor serve\` takes one --probe and no --skip: ` +
     `give one probe, or update it.\n${howToUpdate}`
   );
-}
-
-// Measured: a tunnel's ssh killed mid-POST reads as refused, as no serve
-// does. A daemon answering through a new tunnel was there all along, and
-// a check run over ssh would post to it again.
-async function isServing(client: CollectorClient): Promise<boolean> {
-  try {
-    await client.state();
-    return true;
-  } catch (error) {
-    if (error instanceof ApiError && error.failure === "refused") return false;
-    throw error;
-  }
 }
 
 /**

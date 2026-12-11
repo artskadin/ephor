@@ -25,13 +25,12 @@ import {
   TIMELINE_BUCKET_SECONDS,
 } from "@ephorate/core";
 import { incompatibleCollectorText, versionIn } from "./remote-version";
+import { type openTunnel, SshTunnelError } from "./tunnel";
 
 /** `refused` alone means "is `ephor serve` running there?". */
 type ApiFailure =
   | "refused"
   | "unreachable"
-  /** The tunnel's ssh is gone; the request never left this machine. */
-  | "link-closed"
   | "timeout"
   | "unauthorized"
   | "rejected"
@@ -55,11 +54,11 @@ interface ApiClientOptions {
   apiUrlSource?: "EPHOR_API_URL" | undefined;
   token: string;
   tokenSource?: string | undefined;
-  /** Set when `apiUrl` is a tunnel's local end: the messages name the far end. */
+  /** The HTTP origin supplies headers; the agent owns the SSH pipe. */
   tunnel?:
     | {
         remote: string;
-        remotePort: number;
+        agent: ReturnType<typeof openTunnel>;
         /** Where the token came from, for a rejected one. */
         tokenSource: string;
       }
@@ -267,8 +266,12 @@ export class ApiClient {
     body?: unknown,
     timeoutMs = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
   ): Promise<unknown> {
-    const { apiUrl, token } = this.options;
-    const signal = AbortSignal.timeout(timeoutMs);
+    const { apiUrl, token, tunnel } = this.options;
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const signal =
+      tunnel === undefined
+        ? deadline
+        : AbortSignal.any([deadline, tunnel.agent.signal]);
     let response: Response;
 
     try {
@@ -284,8 +287,8 @@ export class ApiClient {
       };
       const url = new URL(`${apiUrl}${path}`);
       response =
-        url.protocol === "http:"
-          ? await requestDirectHttp(url, request)
+        tunnel !== undefined || url.protocol === "http:"
+          ? await requestDirectHttp(url, request, tunnel?.agent)
           : await fetch(url, { ...request, redirect: "manual" });
     } catch (cause) {
       throw this.nothingCameBack(
@@ -326,25 +329,38 @@ export class ApiClient {
       );
     }
 
+    let responseText: string;
     try {
-      const answer: unknown = await response.json();
-      // Versions reach diagnostics even when the response shape is outdated.
-      if (
-        typeof answer === "object" &&
-        answer !== null &&
-        "version" in answer &&
-        typeof answer.version === "string" &&
-        redactToken(answer.version, token) !== answer.version
-      ) {
-        delete (answer as { version?: unknown }).version;
-      }
-      return answer;
+      responseText = await response.text();
     } catch (cause) {
       // The signal covers the body: a tunnel stalling mid-answer is a timeout.
       if (signal.aborted) throw this.nothingCameBack(signal.reason, timeoutMs);
 
+      throw new ApiError(
+        "unreachable",
+        `could not read the complete response from ${this.collector()} to ${path}`,
+        { cause },
+      );
+    }
+
+    let answer: unknown;
+    try {
+      answer = JSON.parse(responseText);
+    } catch (cause) {
       throw this.badAnswer(path, "is not JSON", cause);
     }
+
+    // Versions reach diagnostics even when the response shape is outdated.
+    if (
+      typeof answer === "object" &&
+      answer !== null &&
+      "version" in answer &&
+      typeof answer.version === "string" &&
+      redactToken(answer.version, token) !== answer.version
+    ) {
+      delete (answer as { version?: unknown }).version;
+    }
+    return answer;
   }
 
   /** `the collector at <url>`, or on the far end of a tunnel. */
@@ -356,8 +372,6 @@ export class ApiClient {
   }
 
   private nothingCameBack(cause: unknown, timeoutMs: number): ApiError {
-    const { tunnel } = this.options;
-
     if (isTimeout(cause)) {
       return new ApiError(
         "timeout",
@@ -366,37 +380,18 @@ export class ApiClient {
       );
     }
 
-    // Measured: through a tunnel, nothing listening there reads as a reset
-    // here, not a refusal; ssh took the connection, its far end could not.
-    if (tunnel && hasSocketCode(cause, "ECONNRESET")) {
+    if (cause instanceof SshTunnelError) {
       return new ApiError(
-        "refused",
-        `no \`ephor serve\` on ${tunnel.remote}: ssh connected, but nothing ` +
-          `answers on port ${tunnel.remotePort} there`,
-        { cause },
-      );
-    }
-    // Closed before the headers: the same, or a serve that stopped mid-way.
-    if (tunnel && hasSocketCode(cause, "UND_ERR_SOCKET")) {
-      return new ApiError(
-        "refused",
-        `the collector on ${tunnel.remote} closed the connection before ` +
-          `answering: no \`ephor serve\` on port ${tunnel.remotePort} there, ` +
-          "or it stopped",
+        cause.failure,
+        redactToken(cause.message, this.options.token),
         { cause },
       );
     }
 
-    // ssh listens on the local end while it lives: refused there, it is gone.
-    if (tunnel && hasSocketCode(cause, "ECONNREFUSED")) {
-      return new ApiError(
-        "link-closed",
-        `the ssh link to ${tunnel.remote} closed`,
-        { cause },
-      );
-    }
-
-    if (hasSocketCode(cause, "ECONNREFUSED")) {
+    if (
+      this.options.tunnel === undefined &&
+      hasSocketCode(cause, "ECONNREFUSED")
+    ) {
       return new ApiError(
         "refused",
         `cannot reach ${this.collector()}: ${redactToken(failureText(cause), this.options.token)}. ` +
@@ -450,6 +445,7 @@ function requestDirectHttp(
     signal: AbortSignal;
     body?: string;
   },
+  agent = DIRECT_HTTP_AGENT,
 ): Promise<Response> {
   if (url.username !== "" || url.password !== "")
     throw new Error("the API URL must not carry credentials");
@@ -460,9 +456,17 @@ function requestDirectHttp(
     headers["content-length"] = String(Buffer.byteLength(body));
 
   return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    // Agent queues can outlive a closed socket; settle even before a
+    // queued request receives a connection.
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
     const request = httpRequest(
       url,
-      { method, headers, signal, agent: DIRECT_HTTP_AGENT },
+      { method, headers, signal, agent },
       (incoming) => {
         const status = incoming.statusCode ?? 0;
         if (status < 200 || status > 599) {
@@ -477,6 +481,7 @@ function requestDirectHttp(
         );
       },
     );
+    request.once("close", () => signal.removeEventListener("abort", abort));
     request.once("error", reject);
     request.once("upgrade", (_incoming, socket) => {
       socket.destroy();

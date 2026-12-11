@@ -1,8 +1,14 @@
 import { execFile, spawn } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Acknowledgement, CheckResponse } from "@ephorate/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { VERSION } from "../version";
@@ -355,7 +361,7 @@ describe("ephor with a cli.yaml naming a remote collector", () => {
   const fakeSsh = fakeSshDirectory();
 
   /** A config directory whose cli.yaml points the client through ssh. */
-  function remoteSetup(apiPort: number): Record<string, string> {
+  function remoteSetup(apiPort: number) {
     const directory = mkdtempSync(join(tmpdir(), "ephor-remote-"));
     cleanups.push(async () => rmSync(directory, { recursive: true }));
     writeFileSync(
@@ -386,8 +392,46 @@ describe("ephor with a cli.yaml naming a remote collector", () => {
     expect(fakeSshRunning(fakeSsh)).toBe(0);
   });
 
-  // Why `cat` there and not -N: killed outright, ephor runs no cleanup,
-  // and only the end of ssh's stdin, which the kernel gives, ends ssh.
+  it("does not repeat a remote check when the API received the POST and closed the pipe", async () => {
+    const requests: {
+      method: string | undefined;
+      token: string | undefined;
+    }[] = [];
+    const collector = createServer((request) => {
+      requests.push({
+        method: request.method,
+        token: request.headers.authorization,
+      });
+      request.resume();
+      request.once("end", () => request.socket.resetAndDestroy());
+    });
+    await new Promise<void>((resolve) =>
+      collector.listen(0, "127.0.0.1", resolve),
+    );
+    cleanups.push(() => closed(collector));
+    const environment = remoteSetup(
+      (collector.address() as { port: number }).port,
+    );
+    const log = join(dirname(environment.EPHOR_CONFIG), "ssh.jsonl");
+
+    const run = await ephor(["check", "--json"], {
+      ...environment,
+      FAKE_SSH_LOG: log,
+    });
+
+    expect(run.code).toBe(2);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain("cannot reach bastion over ssh");
+    expect(requests).toEqual([{ method: "POST", token: `Bearer ${TOKEN}` }]);
+    const calls = readFileSync(log, "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line): string[] => JSON.parse(line));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("-W");
+  });
+
+  // The kernel closes the pipe when the CLI cannot run its cleanup.
   it("leaves no ssh behind even when killed with SIGKILL mid-request", async () => {
     // Takes the request and never answers: ephor waits on it.
     const silent = createServer(() => undefined);

@@ -341,10 +341,11 @@ system metrics.
    bastion; running `init --remote` again doesn't sync changes.
 
    Once the remote config lists nodes, the installer can save a local
-   `cli.yaml` with the bastion alias and API token. Clients use an SSH
-   tunnel to reach the loopback API;
-   there's no need to open the API port on the bastion. The bastion's
-   SSH server must allow TCP forwarding for the tunnel (and for
+   `cli.yaml` with the bastion alias and API token. Clients exchange HTTP
+   over `ssh -W` through the SSH process's input and output pipes.
+   Ephor opens no listening TCP port on the client; the API port on the
+   bastion can stay private. The bastion's SSH server must allow TCP
+   forwarding for the tunnel (and for
    `ProxyJump` if you use it). The installer reads the API port after
    preparing the config. With systemd, it checks the running service's
    config, token source and ownership of the API listener over SSH. A
@@ -384,8 +385,10 @@ ephor check my_vps_node --probe reachability
 ephor watch
 ```
 
-Use the name from your YAML in place of `my_vps_node`. A manual `check`
-can run once over SSH even without a running collector. If the collector
+Use the name from your YAML in place of `my_vps_node`. If SSH reports
+that the API port refused the connection, `check` runs once over SSH.
+If the connection drops after the request may have arrived, Ephor
+reports the error without running the check again. If the collector
 uses a non-default config, run `config explain --config` with its exact
 path on the bastion. To confirm
 scheduled monitoring, log out of the bastion, close `watch` and wait for

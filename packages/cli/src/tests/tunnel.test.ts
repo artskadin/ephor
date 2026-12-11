@@ -1,88 +1,163 @@
-import { createServer, type Server } from "node:http";
+import { type Agent, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { UsageError } from "../exit-code";
-import { openTunnel, type Tunnel, tunnelAcceptsBind } from "../tunnel";
+import { ApiClient, ApiError } from "../api-client";
+import { openTunnel, tunnelAcceptsBind } from "../tunnel";
 import { fakeSshDirectory, fakeSshRunning } from "./fake-ssh";
-import { closed } from "./test-server";
+import { closed, collectorOf, stateOf, TOKEN } from "./test-server";
 
 const FAKE = fakeSshDirectory();
 const SSH = join(FAKE, "ssh");
 
 const sshRunning = () => fakeSshRunning(FAKE);
-const tunnels: Tunnel[] = [];
-const servers: Server[] = [];
+const agents: Agent[] = [];
+const cleanups: (() => Promise<void>)[] = [];
 
 afterEach(async () => {
-  for (const tunnel of tunnels.splice(0)) tunnel.close();
-  for (const server of servers.splice(0)) await closed(server);
+  for (const agent of agents.splice(0)) agent.destroy();
+  for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-/** The "remote" API: a server on this machine answering one line. */
-async function remoteApi(): Promise<number> {
-  const server = createServer((_request, response) => response.end("pong"));
-  servers.push(server);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return (server.address() as AddressInfo).port;
+function through(
+  options: {
+    remote?: string;
+    remotePort?: number;
+    command?: string;
+    timeoutMs?: number;
+    apiUrl?: string;
+  } = {},
+): ApiClient {
+  const {
+    remote = "bastion",
+    remotePort = 31556,
+    command = SSH,
+    timeoutMs,
+  } = options;
+  const agent = openTunnel({ remote, remotePort, command: { file: command } });
+  agents.push(agent);
+  return new ApiClient({
+    apiUrl: options.apiUrl ?? `http://127.0.0.1:${remotePort}`,
+    token: TOKEN,
+    tunnel: { remote, agent, tokenSource: "fixture" },
+    timeoutMs,
+  });
 }
 
 describe("openTunnel", () => {
-  it("reaches the remote port through a local one, until closed", async () => {
-    const tunnel = await openTunnel({
-      remote: "bastion",
-      remotePort: await remoteApi(),
-      command: SSH,
+  it("sends Bearer only through its SSH pipes, even with a listener at the HTTP origin", async () => {
+    const state = stateOf({ name: "monitored", status: "ok" });
+    const target = await collectorOf(state);
+    const unrelated = await collectorOf(stateOf());
+    cleanups.push(target.close, unrelated.close);
+    const client = through({
+      remotePort: Number(new URL(target.url).port),
+      apiUrl: unrelated.url,
     });
-    tunnels.push(tunnel);
 
-    expect(tunnel.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    expect(tunnel.isOpen()).toBe(true);
-    await expect((await fetch(tunnel.url)).text()).resolves.toBe("pong");
-
-    tunnel.close();
-    await expect.poll(() => tunnel.isOpen()).toBe(false);
-    await expect(fetch(tunnel.url)).rejects.toThrow();
+    await expect(client.state()).resolves.toEqual(state);
+    expect(target.requests).toMatchObject([
+      { authorization: `Bearer ${TOKEN}` },
+    ]);
+    expect(unrelated.requests).toEqual([]);
+    agents[0]?.destroy();
     await expect.poll(sshRunning).toBe(0);
   });
 
   it("says ssh's own words when it cannot connect", async () => {
-    const failure = await openTunnel({
-      remote: "unreachable.test",
-      remotePort: 31556,
-      command: SSH,
-    }).catch((error: unknown) => error);
-
-    expect(failure).toBeInstanceOf(UsageError);
-    expect((failure as Error).message).toBe(
-      "cannot reach unreachable.test over ssh: ssh: Could not resolve hostname unreachable.test: Name or service not known",
-    );
+    await expect(
+      through({ remote: "unreachable.test" }).state(),
+    ).rejects.toMatchObject({
+      failure: "unreachable",
+      message:
+        "cannot reach unreachable.test over ssh: ssh: Could not resolve hostname unreachable.test: Name or service not known",
+    });
   });
 
-  it("gives up on a tunnel that never comes up, and stops ssh", async () => {
-    const failure = await openTunnel({
-      remote: "silent.test",
-      remotePort: 31556,
-      command: SSH,
-      timeoutMs: 300,
-    }).catch((error: unknown) => error);
-
-    expect(failure).toBeInstanceOf(UsageError);
-    expect((failure as Error).message).toBe(
-      "cannot reach silent.test over ssh: no tunnel within 0.3 s",
-    );
+  it("gives up on a silent tunnel and stops ssh", async () => {
+    await expect(
+      through({ remote: "silent.test", timeoutMs: 300 }).state(),
+    ).rejects.toMatchObject({
+      failure: "timeout",
+      message: "no answer from the collector on silent.test within 0.3 s",
+    });
     await expect.poll(sshRunning).toBe(0);
   });
 
-  it("says when there is no ssh at all", async () => {
-    const failure = await openTunnel({
-      remote: "bastion",
-      remotePort: 31556,
-      command: "/nonexistent/ssh",
-    }).catch((error: unknown) => error);
+  it("cancels active and queued requests when closed", async () => {
+    const client = through({ remote: "silent.test" });
+    const requests = Promise.allSettled([
+      client.state(),
+      client.state(),
+      client.state(),
+      client.state(),
+    ]);
+    await expect.poll(sshRunning).toBe(1);
+    agents[0]?.destroy();
 
-    expect(failure).toBeInstanceOf(UsageError);
-    expect((failure as Error).message).toBe(
+    expect((await requests).map(({ status }) => status)).toEqual([
+      "rejected",
+      "rejected",
+      "rejected",
+      "rejected",
+    ]);
+    await expect.poll(sshRunning).toBe(0);
+  });
+
+  it("expires a queued request while the active one still owns the SSH pipe", async () => {
+    const entered = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    let received = 0;
+    const server = createServer((_request, response) => {
+      received++;
+      entered.resolve();
+      void reply.promise.then(() => response.end(JSON.stringify(stateOf())));
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    cleanups.push(() => closed(server));
+    const port = (server.address() as AddressInfo).port;
+    const remote = "bastion";
+    const agent = openTunnel({
+      remote,
+      remotePort: port,
+      command: { file: SSH },
+    });
+    agents.push(agent);
+    const options = {
+      apiUrl: `http://127.0.0.1:${port}`,
+      token: TOKEN,
+      tunnel: { remote, agent, tokenSource: "fixture" },
+    };
+    const active = new ApiClient(options).state();
+    try {
+      await entered.promise;
+      const short = new ApiClient({ ...options, timeoutMs: 60 });
+      await expect(short.state()).rejects.toMatchObject({ failure: "timeout" });
+      expect(received).toBe(1);
+    } finally {
+      reply.resolve();
+      await expect(active).resolves.toEqual(stateOf());
+    }
+    await expect(new ApiClient(options).state()).resolves.toEqual(stateOf());
+    expect(received).toBe(2);
+  });
+
+  it("reports ssh dying during opening without calling it a refused API port", async () => {
+    await expect(
+      through({ remote: "dies.test" }).state(),
+    ).rejects.toMatchObject({
+      failure: "unreachable",
+      message:
+        "cannot reach dies.test over ssh: Connection closed before forwarding",
+    });
+  });
+
+  it("says when there is no ssh at all", async () => {
+    const attempt = through({ command: "/nonexistent/ssh" }).state();
+    await expect(attempt).rejects.toBeInstanceOf(ApiError);
+    await expect(attempt).rejects.toThrow(
       "cannot run ssh to reach bastion: spawn /nonexistent/ssh ENOENT",
     );
   });

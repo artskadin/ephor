@@ -1,22 +1,21 @@
-// A stand-in for `ssh`, run by tests through a wrapper named `ssh`. With
-// -L, like ssh: forwards the local port to the "remote" one (here, this
-// machine's), ends when its stdin closes. Without, it runs the command
-// here. Fails on a host it cannot reach with ssh's own words and code.
+// With -W, pipes stdin/stdout to a fixture on loopback. Otherwise runs
+// the fake remote command here; no fixture makes a real SSH connection.
 import { appendFileSync } from "node:fs";
-import { connect, createServer } from "node:net";
+import { connect } from "node:net";
 
 // The first argument is the wrapper's directory: a mark to find us by.
 const args = process.argv.slice(3);
-const forward = args[args.indexOf("-L") + 1] ?? "";
-const [, localPort, , remotePort] = forward.split(":");
-const host = args.at(-2);
+const forwarding = args.includes("-W");
+const forward = args[args.indexOf("-W") + 1] ?? "";
+const remotePort = forward.split(":").at(-1);
+const host = args.at(forwarding ? -1 : -2);
 const command = args.at(-1) ?? "";
 if (process.env.FAKE_SSH_LOG) {
   appendFileSync(process.env.FAKE_SSH_LOG, `${JSON.stringify(args)}\n`);
   if (
     host !== "unreachable.test" &&
     (host !== "bastion" ||
-      (!args.includes("-L") &&
+      (!forwarding &&
         !["ephor api-access", "ephor init", "ephor --version"].includes(
           command,
         ) &&
@@ -40,9 +39,9 @@ if (host === "unreachable.test") {
   process.exit(255);
 }
 
-// No -L: a command for the remote, run on this machine. The "remote"
+// No -W: a command for the remote, run on this machine. The "remote"
 // keeps its config where FAKE_REMOTE_CONFIG says, as a bastion's own.
-if (!args.includes("-L")) {
+if (!forwarding) {
   const { spawnSync } = await import("node:child_process");
   // A login script that talks: some ~/.bashrc echo before any command.
   if (process.env.FAKE_REMOTE_BANNER) {
@@ -63,20 +62,39 @@ if (!args.includes("-L")) {
   process.exit(result.status ?? 255);
 }
 
-// Logged in, never listening: the tunnel never comes up.
-if (host !== "silent.test") {
-  createServer((socket) => {
-    const upstream = connect(
-      Number(process.env.FAKE_TUNNEL_UPSTREAM_PORT ?? remotePort),
-      "127.0.0.1",
-    );
-    socket.pipe(upstream).pipe(socket);
-    // Nothing there: ssh drops the forwarded connection.
-    upstream.on("error", () => socket.destroy());
-    socket.on("error", () => upstream.destroy());
-  }).listen(Number(localPort), "127.0.0.1");
+if (!/^127\.0\.0\.1:\d+$/.test(forward)) {
+  process.stderr.write("unexpected SSH forwarding address\n");
+  process.exit(1);
 }
-
-// As ssh: with a remote command, the end of stdin ends it; with -N, no.
-process.stdin.resume();
-if (!args.includes("-N")) process.stdin.on("end", () => process.exit(0));
+if (host === "dies.test") {
+  process.stderr.write("Connection closed before forwarding\n");
+  process.exit(255);
+}
+if (host === "silent.test") {
+  process.stdin.resume();
+} else {
+  const upstream = connect(
+    Number(process.env.FAKE_TUNNEL_UPSTREAM_PORT ?? remotePort),
+    "127.0.0.1",
+  );
+  let connected = false;
+  upstream.once("connect", () => {
+    connected = true;
+  });
+  upstream.on("error", (error) => {
+    process.exitCode = 255;
+    if (!connected && error.code === "ECONNREFUSED") {
+      process.stderr.write(
+        "channel 0: open failed: connect failed: Connection refused\nstdio forwarding failed\n",
+      );
+    } else {
+      process.stderr.write("Connection closed during forwarding\n");
+    }
+  });
+  upstream.once("close", () => {
+    process.stdin.pause();
+    process.stdout.end();
+  });
+  process.stdout.once("error", () => upstream.destroy());
+  process.stdin.pipe(upstream).pipe(process.stdout, { end: false });
+}

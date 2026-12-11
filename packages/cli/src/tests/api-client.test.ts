@@ -461,6 +461,16 @@ describe("ApiClient.state", () => {
     expect(failure.failure).toBe("bad-answer");
   });
 
+  it("reports invalid JSON when the response body was received in full", async () => {
+    const url = await serverAnswering(200, '{"now":');
+    const failure = await failureOf(
+      new ApiClient({ apiUrl: url, token: TOKEN }),
+    );
+
+    expect(failure.failure).toBe("bad-answer");
+    expect(failure.message).toContain("is not JSON");
+  });
+
   // Before 2026-10-13 a serve named its nodes `node`; read as is, the
   // table would draw rows with no name.
   it("says to update an older serve when it names nodes the old way", async () => {

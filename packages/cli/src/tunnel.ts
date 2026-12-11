@@ -1,8 +1,9 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
+import { Agent, type ClientRequestArgs } from "node:http";
 import { connect, createServer, type Socket } from "node:net";
-import { UsageError } from "./exit-code";
+import { Duplex, duplexPair } from "node:stream";
 
 export const TUNNEL_LOOPBACK = "127.0.0.1";
 export const INCOMPATIBLE_API_BIND = `api.bind must accept connections to ${TUNNEL_LOOPBACK} for SSH tunneling; use api.bind: ${TUNNEL_LOOPBACK}`;
@@ -13,48 +14,66 @@ interface TunnelOptions {
   /** The API's port there, on its loopback. */
   remotePort: number;
   /** `ssh`; a test puts its own in place. */
-  command?: string | undefined;
-  /** Up to the first answer: ssh's own `ConnectTimeout` is 10 s of it. */
-  timeoutMs?: number | undefined;
+  command?: { file: string; args?: readonly string[] } | undefined;
 }
 
-/** A local port that reaches the remote API until `close`. */
-export interface Tunnel {
-  url: string;
-  isOpen(): boolean;
-  close(): void;
-}
-
-const READY_POLL_MS = 25;
-const DEFAULT_TIMEOUT_MS = 20_000;
-
-/**
- * `ssh -L` to the remote's loopback. Not `-N`: measured, ssh then outlives
- * a parent killed by SIGKILL, holding the port. Running `cat` there, ssh
- * ends when our stdin closes, which the kernel does when we die.
- */
-export async function openTunnel(options: TunnelOptions): Promise<Tunnel> {
-  try {
-    return await openOnce(options, await freePort());
-  } catch (error) {
-    // Another process took the port between our check and ssh's bind.
-    if (error instanceof PortTakenError) {
-      return openOnce(options, await freePort());
-    }
-    throw error;
+export class SshTunnelError extends Error {
+  constructor(
+    readonly failure: "refused" | "unreachable",
+    message: string,
+  ) {
+    super(message);
+    this.name = "SshTunnelError";
   }
 }
 
-class PortTakenError extends Error {}
+/** HTTP uses the child's pipes; there is no local endpoint to claim. */
+export function openTunnel(options: TunnelOptions): SshAgent {
+  return new SshAgent(options);
+}
 
-async function openOnce(
-  options: TunnelOptions,
-  localPort: number,
-): Promise<Tunnel> {
+class SshAgent extends Agent {
+  private readonly lifetime = new AbortController();
+  readonly signal = this.lifetime.signal;
+
+  constructor(private readonly tunnel: TunnelOptions) {
+    super({ keepAlive: true, maxSockets: 1 });
+  }
+
+  override createConnection(
+    _options: ClientRequestArgs,
+    callback?: (error: Error | null, stream: Duplex) => void,
+  ): Duplex | undefined {
+    if (this.signal.aborted) {
+      callback?.(
+        new SshTunnelError(
+          "unreachable",
+          `the ssh link to ${this.tunnel.remote} closed`,
+        ),
+        new Duplex(),
+      );
+      return undefined;
+    }
+    return openSshStream(this.tunnel);
+  }
+
+  override destroy(): void {
+    this.lifetime.abort(
+      new SshTunnelError(
+        "unreachable",
+        `the ssh link to ${this.tunnel.remote} closed`,
+      ),
+    );
+    super.destroy();
+  }
+}
+
+function openSshStream(options: TunnelOptions): Duplex {
   const { remote, remotePort } = options;
   const child = spawn(
-    options.command ?? "ssh",
+    options.command?.file ?? "ssh",
     [
+      ...(options.command?.args ?? []),
       "-o",
       "BatchMode=yes",
       "-o",
@@ -65,78 +84,96 @@ async function openOnce(
       "ConnectTimeout=10",
       "-o",
       "LogLevel=ERROR",
-      // Measured: under a ControlMaster from ~/.ssh/config the forward
-      // lives in the master and outlives this ssh. The first -o wins.
       "-o",
       "ControlPath=none",
-      // A link dead without a reset (a laptop asleep) ends ssh in ~10 s,
-      // so `watch` opens a new tunnel instead of timing out forever.
+      // Older OpenSSH builds do not have a backgrounding config keyword.
+      "-o",
+      "IgnoreUnknown=ForkAfterAuthentication",
+      "-o",
+      "ForkAfterAuthentication=no",
+      "-o",
+      "ClearAllForwardings=yes",
+      "-o",
+      "PermitLocalCommand=no",
       "-o",
       "ServerAliveInterval=5",
       "-o",
       "ServerAliveCountMax=2",
-      "-L",
-      `${TUNNEL_LOOPBACK}:${localPort}:${TUNNEL_LOOPBACK}:${remotePort}`,
-      // `remote: -oProxyCommand=…` in cli.yaml is a host name, no option.
+      "-T",
+      "-W",
+      `${TUNNEL_LOOPBACK}:${remotePort}`,
       "--",
       remote,
-      "cat > /dev/null",
     ],
-    { stdio: ["pipe", "ignore", "pipe"] },
+    { stdio: ["pipe", "pipe", "pipe"] },
   );
 
+  const [stream, pipe] = duplexPair();
+  stream.allowHalfOpen = false;
+  // HTTP's agent calls these on pooled connections. SSH owns keepalive
+  // and the API's AbortSignal owns the request deadline.
+  Object.assign(stream, {
+    setKeepAlive: () => stream,
+    setTimeout: () => stream,
+    ref: () => stream,
+    unref: () => stream,
+  });
+  // The agent can temporarily detach its error handler during reuse.
+  stream.on("error", () => {});
+  stream.once("close", () => {
+    pipe.destroy();
+    child.stdin.end();
+    child.kill("SIGTERM");
+  });
+  let receivedData = false;
+  child.stdout.on("data", () => {
+    receivedData = true;
+  });
+  child.stdout.on("error", () => {});
+  child.stdout.pipe(pipe, { end: false });
+  // Stdio can fail first; the ssh diagnostic arrives when it closes.
+  child.stdin.on("error", () => {});
+  pipe.pipe(child.stdin);
+
   let stderr = "";
-  child.stderr?.on("data", (chunk: Buffer) => {
-    stderr += chunk.toString();
+  child.stderr.on("error", () => {});
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (text: string) => {
+    stderr = (stderr + text).slice(-16_384);
   });
-  // A dead ssh must not take us with it through an EPIPE on its stdin.
-  child.stdin?.on("error", () => undefined);
-
-  let spawnError: Error | undefined;
-  const exited = new Promise<number | null>((resolve) => {
-    child.once("exit", (code) => resolve(code));
-    child.once("error", (error) => {
-      spawnError = error;
-      resolve(null);
-    });
+  child.once("error", (error) => {
+    stream.destroy(
+      new SshTunnelError(
+        "unreachable",
+        `cannot run ssh to reach ${remote}: ${error.message}`,
+      ),
+    );
   });
-  let hasExited = false;
-  void exited.then(() => {
-    hasExited = true;
-  });
-
-  const deadline = Date.now() + (options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-  while (!(await accepts(localPort))) {
-    if (hasExited) {
-      if (spawnError !== undefined) {
-        throw new UsageError(
-          `cannot run ssh to reach ${remote}: ${spawnError.message}`,
-        );
-      }
-      if (stderr.includes("Address already in use")) throw new PortTakenError();
-      throw new UsageError(
-        `cannot reach ${remote} over ssh: ${lastLine(stderr) ?? `ssh exited with ${await exited}`}`,
-      );
+  child.once("close", (code) => {
+    if (stream.destroyed) return;
+    if (code === 0) {
+      pipe.end();
+      return;
     }
-    if (Date.now() > deadline) {
-      stop(child);
-      throw new UsageError(
-        `cannot reach ${remote} over ssh: no tunnel within ${(options.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 1000} s`,
+    const refused =
+      !receivedData &&
+      code === 255 &&
+      /(?:^|\n)channel \d+: open failed: connect failed: Connection refused\r?\nstdio forwarding failed\s*$/.test(
+        stderr,
       );
-    }
-    await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
-  }
-
-  return {
-    url: `http://127.0.0.1:${localPort}`,
-    isOpen: () => !hasExited,
-    close: () => stop(child),
-  };
-}
-
-function stop(child: ChildProcess): void {
-  child.stdin?.end();
-  child.kill("SIGTERM");
+    stream.destroy(
+      refused
+        ? new SshTunnelError(
+            "refused",
+            `no \`ephor serve\` on ${remote}: ssh could not connect to port ${remotePort} there`,
+          )
+        : new SshTunnelError(
+            "unreachable",
+            `cannot reach ${remote} over ssh: ${lastLine(stderr) ?? `ssh exited with ${code ?? "a signal"}`}`,
+          ),
+    );
+  });
+  return stream;
 }
 
 export function accepts(port: number): Promise<boolean> {
@@ -218,22 +255,6 @@ function readsBindProof(port: number, proof: string): Promise<boolean> {
     });
     socket.once("end", () => finish(false));
     socket.once("error", () => finish(false));
-  });
-}
-
-/** Taken for a moment and given back: ssh binds it next. */
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() =>
-        typeof address === "object" && address !== null
-          ? resolve(address.port)
-          : reject(new Error("no port was assigned")),
-      );
-    });
   });
 }
 

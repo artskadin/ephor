@@ -179,7 +179,7 @@ describe("ephor init --remote", () => {
     const commands = readFileSync(environment.FAKE_SSH_LOG, "utf8");
     expect(commands).toContain("ephor api-access --running-service");
     expect(commands).not.toContain("ephor service install");
-    expect(commands).not.toContain('"-L"');
+    expect(commands).not.toMatch(/"-[LW]"/);
   });
 
   it("explains the existing SSH requirement and the scope of remote setup", async () => {
@@ -208,8 +208,8 @@ describe("ephor init --remote", () => {
       `created ${path}: local client configured for bastion`,
     );
     expect(run.stdout).toContain("API connection on bastion not verified");
-    expect(readFileSync(environment.FAKE_SSH_LOG, "utf8")).not.toContain(
-      '"-L"',
+    expect(readFileSync(environment.FAKE_SSH_LOG, "utf8")).not.toMatch(
+      /"-[LW]"/,
     );
     // No systemd there is no failure: serve is kept running another way.
     expect(run.stdout).toContain(
@@ -281,7 +281,7 @@ describe("ephor init --remote", () => {
       );
 
       const commands = readFileSync(environment.FAKE_SSH_LOG, "utf8");
-      expect(commands).not.toContain('"-L"');
+      expect(commands).not.toMatch(/"-[LW]"/);
       if (portState === "occupied") {
         expect(run.code).toBe(2);
         expect(run.stderr).toContain(
@@ -356,8 +356,8 @@ describe("ephor init --remote", () => {
       expect(run.stderr).toContain(name);
       expect(run.stdout + run.stderr).not.toContain(value);
       expect(readFileSync(path, "utf8")).toBe(previous);
-      expect(readFileSync(environment.FAKE_SSH_LOG, "utf8")).not.toContain(
-        '"-L"',
+      expect(readFileSync(environment.FAKE_SSH_LOG, "utf8")).not.toMatch(
+        /"-[LW]"/,
       );
     },
   );
@@ -510,7 +510,7 @@ describe("ephor init --remote", () => {
       expect(readFileSync(path, "utf8")).toBe(previous);
       expect(collector.requests).toHaveLength(0);
       const commands = readFileSync(environment.FAKE_SSH_LOG, "utf8");
-      expect(commands).not.toContain('"-L"');
+      expect(commands).not.toMatch(/"-[LW]"/);
       if (proof === "config-conflict" || proof === "token-conflict")
         expect(commands).not.toContain("ephor service install");
     },
@@ -668,7 +668,7 @@ describe("ephor init --remote", () => {
     expect(existsSync(join(here, "cli.yaml"))).toBe(false);
     const commands = readFileSync(environment.FAKE_SSH_LOG, "utf8");
     expect(commands).not.toContain("ephor service install");
-    expect(commands).not.toContain('"-L"');
+    expect(commands).not.toMatch(/"-[LW]"/);
   });
 
   it("says so when the config here is not YAML", async () => {
@@ -947,7 +947,7 @@ syncBuiltinESMExports();
       }
       const commands = readFileSync(environment.FAKE_SSH_LOG, "utf8");
       expect(commands).not.toContain("ephor service install");
-      expect(commands).not.toContain('"-L"');
+      expect(commands).not.toMatch(/"-[LW]"/);
       expect(listener.requests).toEqual([]);
     },
   );

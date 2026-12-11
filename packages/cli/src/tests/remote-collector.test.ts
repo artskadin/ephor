@@ -1,8 +1,13 @@
-import { createServer, type Server } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api-client";
 import { RemoteCollector } from "../remote-collector";
-import type { Tunnel } from "../tunnel";
+import { openTunnel } from "../tunnel";
+import { fakeSshCommand } from "./fake-ssh";
 import {
   gapEntry,
   incidentEntry,
@@ -15,41 +20,30 @@ import {
   journalPage,
   journalTimelineOf,
 } from "./journal-data";
-import { closedPortUrl, collectorOf, stateOf, TOKEN } from "./test-server";
+import {
+  closed,
+  closedPortUrl,
+  collectorOf,
+  stateOf,
+  TOKEN,
+} from "./test-server";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
+  vi.unstubAllEnvs();
 });
 
-/** Tunnels whose local end is `url`; `isOpen` as the test sets it. */
-function tunnelsTo(url: string) {
-  const opened: { open: boolean }[] = [];
-  const open = async (): Promise<Tunnel> => {
-    const state = { open: true };
-    opened.push(state);
-    return {
-      url,
-      isOpen: () => state.open,
-      close: () => {
-        state.open = false;
-      },
-    };
-  };
-
-  return { open, opened };
-}
-
-function remoteOf(open: () => Promise<Tunnel>, token = TOKEN) {
+function remoteOf(url: string, token = TOKEN) {
   const collector = new RemoteCollector({
     remote: "bastion",
-    remotePort: 31556,
+    remotePort: Number(new URL(url).port),
     token,
     tokenSource: "/home/me/.config/ephor/cli.yaml",
-    open,
+    open: (options) => openTunnel({ ...options, command: fakeSshCommand }),
   });
-  cleanups.push(() => collector.close());
+  cleanups.unshift(() => collector.close());
   return collector;
 }
 
@@ -86,8 +80,7 @@ describe("RemoteCollector", () => {
       journalTimeline: timeline,
     });
     cleanups.push(collector.close);
-    const tunnels = tunnelsTo(collector.url);
-    const remote = remoteOf(tunnels.open);
+    const remote = remoteOf(collector.url);
     await remote.state();
     await expect(remote.unreadIncidents(true)).resolves.toEqual(incidentQueue);
     await expect(remote.incidents({})).resolves.toEqual(incidentList);
@@ -98,37 +91,33 @@ describe("RemoteCollector", () => {
     await expect(remote.markIncidentRead(42, event.id)).resolves.toEqual(
       incidentRead,
     );
-    expect(tunnels.opened).toHaveLength(1);
   });
 
   it("names itself by the remote, never as a loopback address", () => {
-    expect(remoteOf(tunnelsTo("http://127.0.0.1:1").open).apiUrl).toBe(
-      "ssh://bastion",
-    );
+    expect(remoteOf("http://127.0.0.1:1").apiUrl).toBe("ssh://bastion");
   });
 
-  it("asks through one tunnel, and opens another once it has died", async () => {
+  it("uses one SSH pipe for concurrent reads and later polls", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "ephor-ssh-log-"));
+    cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
+    const log = join(directory, "ssh.jsonl");
+    vi.stubEnv("FAKE_SSH_LOG", log);
     const state = stateOf({ name: "achilles", status: "ok" });
     const collector = await collectorOf(state);
     cleanups.push(collector.close);
-    const tunnels = tunnelsTo(collector.url);
-    const remote = remoteOf(tunnels.open);
-
+    const remote = remoteOf(collector.url);
+    await expect(
+      Promise.all([remote.state(), remote.state()]),
+    ).resolves.toEqual([state, state]);
     await expect(remote.state()).resolves.toEqual(state);
-    await expect(remote.state()).resolves.toEqual(state);
-    expect(tunnels.opened).toHaveLength(1);
-
-    // ssh died: a dropped link under `watch`.
-    (tunnels.opened[0] as { open: boolean }).open = false;
-    await expect(remote.state()).resolves.toEqual(state);
-    expect(tunnels.opened).toHaveLength(2);
+    expect(readFileSync(log, "utf8").trimEnd().split("\n")).toHaveLength(1);
   });
 
   it("names the remote and the token's file when the token is rejected", async () => {
     const collector = await collectorOf(stateOf());
     cleanups.push(collector.close);
 
-    const failure = await remoteOf(tunnelsTo(collector.url).open, "wrong")
+    const failure = await remoteOf(collector.url, "wrong")
       .state()
       .catch((error: unknown) => error);
 
@@ -138,59 +127,66 @@ describe("RemoteCollector", () => {
     );
   });
 
-  // Measured through real ssh: nothing listening there is a reset here.
-  it("reads a reset through the tunnel as no ephor serve there", async () => {
-    const resetting: Server = createServer((socket) =>
-      socket.resetAndDestroy(),
-    );
-    await new Promise<void>((resolve) =>
-      resetting.listen(0, "127.0.0.1", resolve),
-    );
-    cleanups.push(
-      () => new Promise<void>((resolve) => resetting.close(() => resolve())),
-    );
-    const address = resetting.address();
-    const port = typeof address === "object" && address ? address.port : 0;
-
-    const failure = await remoteOf(tunnelsTo(`http://127.0.0.1:${port}`).open)
-      .state()
-      .catch((error: unknown) => error);
-
-    expect(failure).toBeInstanceOf(ApiError);
-    expect((failure as ApiError).failure).toBe("refused");
-    expect((failure as ApiError).message).toBe(
-      "no `ephor serve` on bastion: ssh connected, but nothing answers on port 31556 there",
-    );
+  it("recognizes an SSH channel explicitly refused by the remote API port", async () => {
+    const url = await closedPortUrl();
+    await expect(remoteOf(url).state()).rejects.toMatchObject({
+      failure: "refused",
+      message: `no \`ephor serve\` on bastion: ssh could not connect to port ${new URL(url).port} there`,
+    });
   });
 
-  // Not "no serve there": `check` must not run it there a second time.
-  it("reads a refusal at the tunnel's own end as the ssh link gone, once more on a new one", async () => {
-    const tunnels = tunnelsTo(await closedPortUrl());
+  it.each(["before headers", "during the body"] as const)(
+    "does not replay a delivered POST if the pipe breaks %s",
+    async (when) => {
+      const state = stateOf({ name: "achilles", status: "ok" });
+      const posts: string[] = [];
+      let connections = 0;
+      const server = createServer((request, response) => {
+        if (request.method === "POST") {
+          request.setEncoding("utf8");
+          let body = "";
+          request.on("data", (chunk: string) => {
+            body += chunk;
+          });
+          request.once("end", () => {
+            posts.push(body);
+            if (when === "before headers") {
+              request.socket.resetAndDestroy();
+            } else {
+              const partial = '{"now":';
+              response.writeHead(200, {
+                "content-type": "application/json",
+                "content-length": Buffer.byteLength(partial) + 10,
+              });
+              response.write(partial, () => request.socket.end());
+            }
+          });
+        } else {
+          response.end(JSON.stringify(state));
+        }
+      });
+      server.on("connection", () => {
+        connections++;
+      });
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+      cleanups.push(() => closed(server));
+      const remote = remoteOf(
+        `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      );
 
-    const failure = await remoteOf(tunnels.open)
-      .state()
-      .catch((error: unknown) => error);
-
-    expect(failure).toBeInstanceOf(ApiError);
-    expect((failure as ApiError).failure).toBe("link-closed");
-    expect((failure as ApiError).message).toBe(
-      "the ssh link to bastion closed",
-    );
-    expect(tunnels.opened.map((tunnel) => tunnel.open)).toEqual([false, true]);
-  });
-
-  it("asks again through a new tunnel when ssh died unnoticed", async () => {
-    const state = stateOf({ name: "achilles", status: "ok" });
-    const collector = await collectorOf(state);
-    cleanups.push(collector.close);
-    const dead = tunnelsTo(await closedPortUrl());
-    const live = tunnelsTo(collector.url);
-    let opens = 0;
-
-    // The first still reads open: its exit has not been seen yet.
-    const remote = remoteOf(() => (opens++ === 0 ? dead.open() : live.open()));
-
-    await expect(remote.state()).resolves.toEqual(state);
-    expect(dead.opened.map((tunnel) => tunnel.open)).toEqual([false]);
-  });
+      await expect(remote.state()).resolves.toEqual(state);
+      const attempt = remote.check({ node: "achilles" });
+      await expect(attempt).rejects.toMatchObject({ failure: "unreachable" });
+      if (when === "during the body") {
+        await expect(attempt).rejects.toThrow(
+          "could not read the complete response from the collector on bastion to /api/check",
+        );
+      }
+      await expect(remote.state()).resolves.toEqual(state);
+      expect(posts).toEqual(['{"node":"achilles"}']);
+      expect(connections).toBe(2);
+    },
+  );
 });
