@@ -2,6 +2,7 @@ import {
   type Acknowledgement,
   buildNodeState,
   type MetricPoint,
+  machineScope,
   type ProbeDescriptor,
   parseConfig,
   resolveConfig,
@@ -99,7 +100,20 @@ function stateOf(
     now: NOW,
     nodes: buildNodeState({
       nodes: resolveConfig(parsed, PROBES),
-      points,
+      points: points.map((point) =>
+        point.metric.startsWith("system.")
+          ? {
+              ...point,
+              meta: {
+                machineScope: machineScope({
+                  kind: "ssh_alias",
+                  alias: point.node,
+                }),
+                ...point.meta,
+              },
+            }
+          : point,
+      ),
       now: NOW,
       acknowledgements,
     }),

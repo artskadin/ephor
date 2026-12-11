@@ -219,7 +219,7 @@ function inventoryAlias(
 ): string | null | undefined {
   const local = nodes.find((node) => node.name === name);
   if (local === undefined) return undefined;
-  return local.enabled && !local.local ? (local.ssh?.alias ?? null) : null;
+  return local.enabled ? (local.ssh?.alias ?? null) : null;
 }
 
 function sameDestination(

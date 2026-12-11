@@ -57,7 +57,7 @@ probes:
 nodes:
   - name: mine
     host: 203.0.113.10
-    local: true
+    probes: { system: { source: local } }
 `;
 
 function directory(): string {

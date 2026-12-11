@@ -8,7 +8,14 @@ import {
   getState,
   InvalidQueryError,
 } from "../handlers";
-import { depsOf, NOW, QUEUES, SSH_QUEUES, storageOf } from "./fixtures";
+import {
+  depsOf,
+  NOW,
+  QUEUES,
+  SSH_QUEUES,
+  SYSTEM_META,
+  storageOf,
+} from "./fixtures";
 
 describe("getState", () => {
   it("reports the collector's own clock", async () => {
@@ -20,12 +27,19 @@ describe("getState", () => {
   it("summarises every watched node", async () => {
     const state = await getState(
       depsOf([
-        { ts: NOW, node: "achilles", metric: "system.up", ok: true },
+        {
+          ts: NOW,
+          node: "achilles",
+          metric: "system.up",
+          ok: true,
+          meta: SYSTEM_META,
+        },
         {
           ts: NOW,
           node: "achilles",
           metric: "system.disk_percent",
           value: 12.5,
+          meta: SYSTEM_META,
         },
       ]),
     );
@@ -51,7 +65,13 @@ describe("getState", () => {
   it("ages values against the clock it was given, not the wall clock", async () => {
     const state = await getState(
       depsOf([
-        { ts: NOW - 45, node: "achilles", metric: "system.up", ok: true },
+        {
+          ts: NOW - 45,
+          node: "achilles",
+          metric: "system.up",
+          ok: true,
+          meta: SYSTEM_META,
+        },
       ]),
     );
 
@@ -66,7 +86,13 @@ describe("getNode", () => {
   it("returns the one node asked for", async () => {
     const found = await getNode(
       depsOf([
-        { ts: NOW - 5, node: "achilles", metric: "system.up", ok: true },
+        {
+          ts: NOW - 5,
+          node: "achilles",
+          metric: "system.up",
+          ok: true,
+          meta: SYSTEM_META,
+        },
       ]),
       "achilles",
     );

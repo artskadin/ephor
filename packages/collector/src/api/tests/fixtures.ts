@@ -1,6 +1,7 @@
 import {
   endpointScope,
   type MetricPoint,
+  machineScope,
   parseConfig,
   type QueryFilter,
   type ResolvedNode,
@@ -28,6 +29,9 @@ export const TEST_PROBES = [systemProbeDescriptor, reachabilityProbeDescriptor];
 export const NOW = 1_800_000_000;
 const ENDPOINTS = { vpn: { tcp: 443 } };
 export const FIXTURE_DESTINATION = "203.0.113.10:443";
+export const SYSTEM_META = {
+  machineScope: machineScope({ kind: "ssh_alias", alias: "achilles" }),
+};
 export const FIXTURE_SCOPE = endpointScope(
   resolveEndpoints("203.0.113.10", ENDPOINTS),
 );

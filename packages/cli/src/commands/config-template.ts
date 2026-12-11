@@ -33,9 +33,8 @@ probes:
       targets: [ru]
       control: [de, nl, fi]
 
-  # Load, memory, disk and listening ports, read over ssh. Only nodes with
-  # \`ssh:\` (or \`local: true\`, the machine running ephor) get it; the
-  # others are still checked for reachability.
+  # Linux load, memory, disk and listening ports. Use ssh on remote nodes.
+  # Only the node running the collector can use system's local source.
   system:
     interval: 1m
 
@@ -67,7 +66,18 @@ nodes:
   #   endpoints:
   #     vpn: { tcp: 443 }
   #
-  # Without ssh: only reachability, the rest of the row shows a dash.
+  # The collector's own Linux machine, without ssh. At most one node
+  # can use this source, including disabled nodes. The public endpoint
+  # is still checked from outside.
+  #
+  # - name: gateway
+  #   host: 203.0.113.13
+  #   probes:
+  #     system: { source: local }
+  #   endpoints:
+  #     vpn: { tcp: 443 }
+  #
+  # Without ssh or a local source: only reachability.
   #
   # - name: frankfurt
   #   host: 203.0.113.11
@@ -83,7 +93,7 @@ nodes:
   # - name: helsinki
   #   host: 203.0.113.12
   #   ssh:
-  #     user: root
+  #     user: monitor
   #     port: 22
   #     key: ~/.ssh/id_ed25519
   #     jump: bastion       # ProxyJump; leave out to connect directly

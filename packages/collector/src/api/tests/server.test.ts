@@ -12,6 +12,7 @@ import {
   NOW,
   QUEUES,
   SSH_QUEUES,
+  SYSTEM_META,
   storageOf,
 } from "./fixtures";
 
@@ -32,7 +33,13 @@ const silent = (): Logger => createLogger({ level: "silent" });
 const serverDeps = (): ApiDeps =>
   depsOf(
     [
-      { ts: NOW, node: "achilles", metric: "system.up", ok: true },
+      {
+        ts: NOW,
+        node: "achilles",
+        metric: "system.up",
+        ok: true,
+        meta: SYSTEM_META,
+      },
       {
         ts: NOW,
         node: "achilles",
@@ -432,7 +439,13 @@ describe("createApiServer", () => {
     it("stores the status it acknowledged, and the sticky kind when asked", async () => {
       const server = await ackServer();
       await storage?.write([
-        { ts: NOW, node: "achilles", metric: "system.up", ok: false },
+        {
+          ts: NOW,
+          node: "achilles",
+          metric: "system.up",
+          ok: false,
+          meta: SYSTEM_META,
+        },
       ]);
 
       const plain = await server.inject({
@@ -464,7 +477,13 @@ describe("createApiServer", () => {
     it("refuses a node that is ok: there is nothing to acknowledge", async () => {
       const server = await ackServer();
       await storage?.write([
-        { ts: NOW, node: "achilles", metric: "system.up", ok: true },
+        {
+          ts: NOW,
+          node: "achilles",
+          metric: "system.up",
+          ok: true,
+          meta: SYSTEM_META,
+        },
         {
           ts: NOW,
           node: "achilles",

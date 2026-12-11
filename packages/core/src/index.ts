@@ -85,6 +85,7 @@ export {
 export type { ResolvedNode, ResolvedProbe } from "./config/resolve";
 export {
   DISABLED_REASON_TEXT,
+  machineScope,
   resolveConcurrency,
   resolveConfig,
 } from "./config/resolve";

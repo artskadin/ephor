@@ -221,7 +221,7 @@ export class Collector {
       endpoints: nodeConfig.endpoints,
       ports: nodeConfig.ports,
       bandwidth: nodeConfig.bandwidth,
-      executor: createExecutor(nodeConfig, timeoutMs, this.sshGates),
+      executor: createExecutor(nodeConfig, resolvedProbe, this.sshGates),
       logger,
       startedAt,
       timeoutMs,
@@ -281,6 +281,17 @@ export class Collector {
       });
     }
 
+    // A failed attempt replaces only `.up`; each older reading must
+    // still identify the machine it came from.
+    if (resolvedProbe.machineScope !== undefined) {
+      for (const point of points) {
+        point.meta = {
+          ...point.meta,
+          machineScope: resolvedProbe.machineScope,
+        };
+      }
+    }
+
     const completedAtMs = Date.now();
     const observedAt = Math.floor(completedAtMs / 1000);
     const observations = incidentObservations(
@@ -320,19 +331,21 @@ export class Collector {
 
     const points = await this.options.storage.latest(name);
 
+    const [state] = buildNodeState({ nodes: [node], points, now });
+    if (!state) {
+      throw new Error(`buildNodeState returned nothing for node "${name}"`);
+    }
+
     // Until every scheduled probe has run since the start or a wake, a stale
     // value may be the collector's own absence, not news of the node. A probe
     // run only when asked for may not run for months, and never goes stale.
     const awakeSince = Math.floor(this.wakeWatch.awakeSince / 1000);
     for (const [probeName, resolvedProbe] of node.probes) {
       if (!resolvedProbe.enabled || resolvedProbe.interval === null) continue;
-      const up = points.find((point) => point.metric === `${probeName}.up`);
-      if (up === undefined || up.ts < awakeSince) return;
-    }
-
-    const [state] = buildNodeState({ nodes: [node], points, now });
-    if (!state) {
-      throw new Error(`buildNodeState returned nothing for node "${name}"`);
+      const up = state.metrics.find(
+        (view) => view.metric === `${probeName}.up`,
+      );
+      if (up?.ts === undefined || up.ts < awakeSince) return;
     }
 
     if (!isAcknowledgementOver(acknowledgement, state.status)) return;

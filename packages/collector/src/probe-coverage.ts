@@ -11,8 +11,8 @@ interface CoverageLine {
 
 /**
  * One line a probe, for `serve`'s start, since nothing runs by default:
- * `probe system: on 3 of 4 nodes; not on antilochus (no `ssh:` in the
- * config)`, `probe reachability: on every node (4)`, `probe speed: off`, and
+ * `probe system: on 3 of 4 nodes; not on antilochus (off in the config)`,
+ * `probe reachability: on every node (4)`, `probe speed: off`, and
  * `probe system: on achilles` for a fleet of one.
  */
 export function describeProbeCoverage(

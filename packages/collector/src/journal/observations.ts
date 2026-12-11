@@ -228,28 +228,15 @@ function checksFor(node: ResolvedNode, probeName: string): Check[] {
   const probe = node.probes.get(probeName);
   if (!probe?.enabled) return [];
   if (probeName === "reachability") return endpointChecks(node, probe);
-  const scope = machineScope(node);
+  const scope: MachineScope = {
+    nodeName: node.config.name,
+    ...(probe.machine === undefined ? {} : { machine: probe.machine }),
+  };
   return [
     probeMeasurement(scope, probeName),
     ...thresholdChecks(node, probe, scope),
     ...(probeName === "system" ? portChecks(node, scope) : []),
   ];
-}
-
-function machineScope(node: ResolvedNode): MachineScope {
-  const { name: nodeName, host, local, ssh } = node.config;
-  if (local) return { nodeName, machine: { kind: "local" } };
-  if (ssh === undefined) return { nodeName };
-  // An SSH alias chooses the machine independently of the public host.
-  const machine: IncidentMachine =
-    ssh.alias === undefined
-      ? {
-          kind: "ssh_host",
-          host,
-          ...(ssh.port === undefined ? {} : { port: ssh.port }),
-        }
-      : { kind: "ssh_alias", alias: ssh.alias };
-  return { nodeName, machine };
 }
 
 function endpointChecks(node: ResolvedNode, probe: ResolvedProbe): Check[] {

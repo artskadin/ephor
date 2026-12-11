@@ -7,7 +7,7 @@ const NODE_NAMES_SHOWN = 5;
 
 /**
  * `not run: speed on german, hector (off in the config); system on german
- * (no `ssh:` in the config)`. Nothing when everything asked for ran.
+ * (no SSH or local source configured)`. Nothing when everything asked for ran.
  */
 export function notRunText(
   notRun: unknown,

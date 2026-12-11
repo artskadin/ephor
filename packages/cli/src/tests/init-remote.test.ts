@@ -244,7 +244,7 @@ describe("ephor init --remote", () => {
   it.each([
     [
       "local system",
-      "probes:\n  system: {}\nnodes:\n  - name: bastion\n    host: 192.0.2.1\n    local: true\n",
+      "nodes:\n  - name: bastion\n    host: 192.0.2.1\n    probes: { system: { source: local } }\n",
     ],
     [
       "SSH fleet",

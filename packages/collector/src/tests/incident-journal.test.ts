@@ -95,6 +95,7 @@ describe("collector incident journal", () => {
       regions?: typeof REGION_SETTINGS;
       host?: string;
       ssh?: unknown;
+      localSystem?: boolean;
       bandwidth?: { received: string; sent: string };
       thresholdMetric?: string;
       regionalCritical?: number;
@@ -186,7 +187,9 @@ describe("collector incident journal", () => {
           {
             name: "gateway",
             host: options.host ?? "203.0.113.10",
-            ssh: options.ssh ?? "fixture-admin",
+            ...(options.localSystem
+              ? { probes: { system: { source: "local" } } }
+              : { ssh: options.ssh ?? "fixture-admin" }),
             bandwidth: options.bandwidth,
             ports: [443],
             endpoints: { [options.endpoint ?? "vpn"]: { tcp: 443 } },
@@ -229,6 +232,17 @@ describe("collector incident journal", () => {
     await collector.runNow(undefined, probe === undefined ? undefined : [probe])
       .finished;
     now += 60;
+  }
+
+  async function currentState() {
+    if (!collector || !storage) throw new Error("test collector not started");
+    const [state] = buildNodeState({
+      nodes: collector.nodes,
+      points: await storage.latest(),
+      now,
+    });
+    if (!state) throw new Error("expected gateway state");
+    return state;
   }
 
   function incidents(kind: string): IncidentRow[] {
@@ -306,7 +320,7 @@ describe("collector incident journal", () => {
           "nodes:",
           "  - name: replacement",
           "    host: 203.0.113.11",
-          "    local: true",
+          "    probes: { system: { source: local } }",
           "api:",
           `  port: ${address.port}`,
         ].join("\n"),
@@ -370,6 +384,82 @@ describe("collector incident journal", () => {
     },
   );
 
+  it.each([
+    { change: "SSH to local", before: {}, after: { localSystem: true } },
+    { change: "local to SSH", before: { localSystem: true }, after: {} },
+    { change: "SSH alias", before: {}, after: { ssh: "other-alias" } },
+    {
+      change: "direct SSH port",
+      before: { ssh: { port: 22 } },
+      after: { ssh: { port: 2222 } },
+    },
+  ])(
+    "keeps the previous system readings in history only after changing $change",
+    async ({ before, after }) => {
+      await start(before);
+      disk = 98;
+      await measure();
+      expect(await currentState()).toMatchObject({
+        status: "critical",
+        reachability: "ok",
+      });
+      await closeCollector();
+
+      await start(after);
+      const pending = await currentState();
+      expect(pending.status).toBe("unknown");
+      expect(pending.reachability).toBe("ok");
+      expect(pending.metrics.filter((view) => view.probe === "system")).toEqual(
+        [],
+      );
+      expect(pending.reasons).toEqual(["system has not reported yet"]);
+      systemFailure = true;
+      await measure("system");
+      const failed = await currentState();
+      expect(failed.status).toBe("warn");
+      expect(failed.metrics.filter((view) => view.probe === "system")).toEqual([
+        expect.objectContaining({ metric: "system.up", ok: false }),
+      ]);
+      expect(
+        reader
+          .prepare(
+            "SELECT value FROM metrics WHERE node = 'gateway' AND metric = 'system.disk_percent'",
+          )
+          .all(),
+      ).toEqual([{ value: 98 }]);
+      expect(incidents("system")[0]?.state).toBe("observation_stopped");
+      expect(incidents("measurement")[0]?.state).toBe("open");
+    },
+  );
+
+  it("retains the old local machine key across restarts independently of the public endpoint", async () => {
+    await start({ localSystem: true });
+    systemFailure = true;
+    await measure();
+    const [open] = incidents("measurement");
+    expect(open).toMatchObject({
+      state: "open",
+      subject_key: '["gateway","probe","system",{"kind":"local"}]',
+      rule_key: "[]",
+    });
+    expect(incidents("network")).toEqual([]);
+    await closeCollector();
+
+    await start({ localSystem: true, host: "192.0.2.20" });
+    expect(incidents("measurement")).toEqual([open]);
+    expect((await currentState()).metrics).toContainEqual(
+      expect.objectContaining({ metric: "system.up", ok: false }),
+    );
+    systemFailure = false;
+    ruPassed = 0;
+    await measure();
+    expect(events(open).map(({ event_kind }) => event_kind)).toEqual([
+      "opened",
+      "recovered",
+    ]);
+    expect(incidents("network")[0]?.state).toBe("open");
+  });
+
   it("keeps a system incident when the public host changes but the SSH alias does not", async () => {
     await start({ host: "203.0.113.7" });
     disk = 98;
@@ -377,6 +467,13 @@ describe("collector incident journal", () => {
     await closeCollector();
     await start({ host: "203.0.113.8" });
     expect(incidents("system")[0]?.state).toBe("open");
+    expect((await currentState()).metrics).toContainEqual(
+      expect.objectContaining({
+        metric: "system.disk_percent",
+        value: 98,
+        status: "critical",
+      }),
+    );
     disk = 10;
     await measure("system");
     const [incident] = incidents("system");

@@ -3,6 +3,7 @@ import {
   type CheckRequest,
   type CheckResponse,
   type Config,
+  DISABLED_REASON_TEXT,
   describeProbeSelection,
   type Logger,
   type ProbeNotRun,
@@ -232,7 +233,7 @@ function explainNothingToRun(
   const reasonText =
     resolvedProbe?.enabled === false &&
     resolvedProbe.disabledReason === "no-executor"
-      ? `it needs ssh access and ${nodeName} has none`
+      ? DISABLED_REASON_TEXT["no-executor"]
       : "the config does not switch it on there";
 
   return `${disabledText}: ${reasonText}`;

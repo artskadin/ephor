@@ -1,10 +1,13 @@
+import { createHash } from "node:crypto";
+import type { IncidentMachine } from "../journal/incidents";
 import type { ProbeDescriptor } from "../types/probe-contract";
 import {
   type Config,
-  hasExecutor,
+  executorFor,
   isEnabledInConfig,
   type Node,
   probeSpecificSettings,
+  type Ssh,
   type Threshold,
 } from "./schema";
 
@@ -16,12 +19,15 @@ export const DISABLED_REASON_TEXT: Readonly<
   Record<ProbeDisabledReason, string>
 > = {
   config: "off in the config",
-  "no-executor": "no `ssh:` in the config",
+  "no-executor": "no SSH or local source configured",
 };
 
 /** How the probe runs on the node: timing, and its own config keys. */
 interface ProbeParameters {
   name: string;
+  executor: "local" | Ssh | undefined;
+  machine?: IncidentMachine;
+  machineScope?: string;
   /** Seconds; `null` when the probe runs only when asked for. */
   interval: number | null;
   /** Seconds. */
@@ -63,11 +69,18 @@ export function resolveNode(
     const nodeSection = node.probes[descriptor.name];
 
     const enabledByConfig = isEnabledInConfig(config, node, descriptor.name);
-    const canRun = !descriptor.requiresExecutor || hasExecutor(node);
+    const executor = executorFor(node, descriptor);
+    const machine =
+      executor === undefined ? undefined : resolveMachine(node.host, executor);
+    const canRun = !descriptor.requiresExecutor || executor !== undefined;
     const settings = probeSpecificSettings(globalSection);
 
     const parameters: ProbeParameters = {
       name: descriptor.name,
+      executor,
+      ...(machine === undefined
+        ? {}
+        : { machine, machineScope: machineScope(machine) }),
       // No shared layer for `interval`: `probeDefaults` refuses it.
       interval:
         nodeSection?.interval ??
@@ -104,6 +117,26 @@ export function resolveNode(
     probes,
     thresholds: resolveThresholds(config, node),
   };
+}
+
+function resolveMachine(
+  host: string,
+  executor: "local" | Ssh,
+): IncidentMachine {
+  if (executor === "local") return { kind: "local" };
+  // An SSH alias chooses the machine independently of the public host.
+  if (executor.alias !== undefined)
+    return { kind: "ssh_alias", alias: executor.alias };
+  return {
+    kind: "ssh_host",
+    host,
+    ...(executor.port === undefined ? {} : { port: executor.port }),
+  };
+}
+
+// Keep the management address out of each metric returned by the API.
+export function machineScope(machine: IncidentMachine): string {
+  return createHash("sha256").update(JSON.stringify(machine)).digest("hex");
 }
 
 // A node's entry replaces the global one whole: merging `{ warn: 90 }` into

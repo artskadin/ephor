@@ -93,8 +93,7 @@ describe("checkOnce", () => {
       checkOnce(deps, { node: "german", probe: "system" }),
     ).resolves.toEqual({
       kind: "invalid",
-      reason:
-        "system is disabled on german: it needs ssh access and german has none",
+      reason: "system is disabled on german: no SSH or local source configured",
     });
     expect(dispatched).toEqual([]);
   });
@@ -144,15 +143,13 @@ describe("checkOnce", () => {
     await expect(
       checkOnce(deps, { node: "german", probes: ["system"] }),
     ).resolves.toMatchObject({
-      reason:
-        "system is disabled on german: it needs ssh access and german has none",
+      reason: "system is disabled on german: no SSH or local source configured",
     });
     await expect(
       checkOnce(deps, { node: "german", skip: ["reachability"] }),
     ).resolves.toMatchObject({
       reason:
-        "every probe but reachability is disabled on german: it needs ssh " +
-        "access and german has none",
+        "every probe but reachability is disabled on german: no SSH or local source configured",
     });
   });
 

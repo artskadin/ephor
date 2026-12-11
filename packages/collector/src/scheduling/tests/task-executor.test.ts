@@ -10,7 +10,6 @@ const NODE: ResolvedNode = {
     host: "203.0.113.10",
     tags: [],
     enabled: true,
-    local: false,
     ports: [],
     probes: {},
     thresholds: {},

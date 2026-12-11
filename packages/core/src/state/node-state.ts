@@ -235,6 +235,8 @@ function buildNodeStateFor(
     const forProbe = points.filter((point) => {
       const isLiveness = point.metric === `${name}${PROBE_LIVENESS_SUFFIX}`;
       if (!isLiveness && !probe.metrics.has(point.metric)) return false;
+      if (probe.machineScope !== undefined)
+        return point.meta?.machineScope === probe.machineScope;
       if (name !== REACHABILITY_PROBE || scope === undefined) return true;
       return isLiveness
         ? point.meta?.scope === scope && point.meta?.regionScope === regionScope

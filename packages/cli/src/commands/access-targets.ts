@@ -27,7 +27,6 @@ export async function runAccessTargets(
   const nodes = resolveConfig(config, descriptors)
     .filter(
       ({ config: node, probes }) =>
-        !node.local &&
         node.ssh !== undefined &&
         descriptors.some(
           ({ name, requiresExecutor }) =>

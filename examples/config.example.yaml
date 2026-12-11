@@ -28,7 +28,8 @@ probeDefaults:
 # it caps a resource shared by all nodes, which no single node owns.
 # ---------------------------------------------------------------------------
 probes:
-  # Reads /proc, df and ss over ssh. Needs `ssh:` or `local: true` on a node.
+  # Reads /proc, df and ss on Linux. For remote nodes set `ssh:` on the node.
+  # To measure the collector itself, use the node-level override below.
   system:
     interval: 1m # default: 1m
     timeout: 15s # default: 15s
@@ -66,6 +67,14 @@ probes:
 # Nodes
 # ---------------------------------------------------------------------------
 nodes:
+  # Optional: monitor the Linux machine running the collector. Only one
+  # node may use this source, even if disabled. Do not combine with `ssh:`.
+  # - name: bastion
+  #   host: 192.0.2.1
+  #   probes:
+  #     system: { source: local }
+  #     reachability: { enabled: false }
+
   # Fullest form: no alias, ssh connects to `host` as this user, on this
   # port, through this jump host. `key` is tried first and the agent's
   # keys are not; the jump host still logs in through ~/.ssh/config.

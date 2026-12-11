@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import type { CheckResponse, NodeState, StateResponse } from "@ephorate/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ephor, type Run } from "./run-binary";
@@ -16,7 +16,10 @@ import { closed, closedPortUrl, collectorOf, NOW, TOKEN } from "./test-server";
 let directory: string;
 
 beforeEach(() => {
-  directory = mkdtempSync(join(tmpdir(), "ephor-cli-check-"));
+  const temporary = tmpdir();
+  // The fake executables must be the only directory on PATH.
+  const base = temporary.includes(delimiter) ? "/tmp" : temporary;
+  directory = mkdtempSync(join(base, "ephor-cli-check-"));
 });
 
 afterEach(() => {
@@ -54,6 +57,65 @@ function check(words: string[]): Promise<Run> {
 }
 
 describe("ephor check", () => {
+  it.runIf(process.platform !== "win32")(
+    "runs system locally only for the selected node and uses SSH for the other",
+    async () => {
+      const path = join(directory, "config.yaml");
+      writeFileSync(
+        path,
+        `probes:
+  system: { retries: 0 }
+nodes:
+  - name: gateway
+    host: 192.0.2.1
+    probes: { system: { source: local } }
+  - name: berlin
+    host: 192.0.2.2
+    ssh: berlin-monitor
+  - name: unprovisioned
+    host: 192.0.2.3
+`,
+      );
+      writeFileSync(
+        join(directory, "bash"),
+        "#!/bin/sh\necho fixture-local >&2\nexit 1\n",
+        { mode: 0o700 },
+      );
+      writeFileSync(
+        join(directory, "ssh"),
+        `#!/bin/sh
+if [ "$1" = -G ]; then
+  printf 'hostname 192.0.2.2\\nport 22\\n'
+  exit 0
+fi
+for arg in "$@"; do
+  if [ "$arg" = berlin-monitor ]; then echo fixture-ssh >&2; exit 255; fi
+done
+exit 99
+`,
+        { mode: 0o700 },
+      );
+
+      const run = await ephor(["check", "--config", path, "--json"], {
+        HOME: directory,
+        PATH: directory,
+      });
+
+      expect(run.code, run.stderr).toBe(0);
+      const result = JSON.parse(run.stdout) as CheckResponse;
+      expect(result.nodes[0]?.reasons.join(" ")).toContain("fixture-local");
+      expect(result.nodes[1]?.reasons.join(" ")).toContain("fixture-ssh");
+      expect(result.nodes[2]?.probes).toEqual([]);
+      expect(result.notRun).toEqual([
+        {
+          node: "unprovisioned",
+          probe: "system",
+          disabledReason: "no-executor",
+        },
+      ]);
+    },
+  );
+
   it("runs the probes here and prints the outcome as JSON", async () => {
     const run = await check(["--json"]);
 

@@ -61,7 +61,7 @@ function writeConfig(apiSection: string): string {
       "nodes:",
       "  - name: achilles",
       "    host: 203.0.113.10",
-      "    local: true",
+      "    probes: { system: { source: local } }",
       "probes:",
       "  system: { interval: 365d }",
       "storage:",

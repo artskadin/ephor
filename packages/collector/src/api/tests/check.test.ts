@@ -2,6 +2,7 @@ import {
   CHECK_MAX_WAIT_SECONDS,
   endpointScope,
   type MetricPoint,
+  machineScope,
   parseConfig,
   reachabilityRegionScope,
   resolveConfig,
@@ -91,6 +92,11 @@ function finish(
       node: config.name,
       metric: `${task.probeName}.up`,
       ok: outcome.ok ?? true,
+      ...(task.probeName === "system" && {
+        meta: {
+          machineScope: machineScope({ kind: "ssh_alias", alias: config.name }),
+        },
+      }),
       ...(task.probeName === "reachability" && {
         meta: {
           scope: endpointScope(resolveEndpoints(config.host, config.endpoints)),
@@ -141,7 +147,7 @@ describe("postCheck", () => {
     await expect(
       postCheck(world.deps, { node: "german", probe: "system" }),
     ).rejects.toThrow(
-      /system is disabled on german: it needs ssh access and german has none/,
+      /system is disabled on german: no SSH or local source configured/,
     );
   });
 

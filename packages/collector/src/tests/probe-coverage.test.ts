@@ -52,8 +52,8 @@ describe("describeProbeCoverage", () => {
     expect(system).toEqual({
       isWarning: false,
       text:
-        "probe system: on 1 of 4 nodes; not on german, priam (no `ssh:` in " +
-        "the config); hector (off in the config)",
+        "probe system: on 1 of 4 nodes; not on german, priam (no SSH or " +
+        "local source configured); hector (off in the config)",
     });
   });
 
@@ -68,7 +68,7 @@ describe("describeProbeCoverage", () => {
     });
 
     expect(system?.text).toBe(
-      "probe system: on 188 of 200 nodes; not on 12 nodes (no `ssh:` in the config)",
+      "probe system: on 188 of 200 nodes; not on 12 nodes (no SSH or local source configured)",
     );
   });
 
@@ -80,7 +80,7 @@ describe("describeProbeCoverage", () => {
 
     expect(system).toEqual({
       isWarning: true,
-      text: "probe system: on no node (no `ssh:` in the config)",
+      text: "probe system: on no node (no SSH or local source configured)",
     });
   });
 

@@ -849,7 +849,7 @@ describe("which probes run", () => {
 
   it("names a probe that is on but has no way in anywhere", () => {
     expect(messageOf({ probes: { system: {} }, nodes: [solo] })).toContain(
-      "\n    system is on, but no node has `ssh:` or `local: true` for it.\n\n",
+      "\n    system is on, but no node has `ssh:` or `probes.system.source: local` for it.\n\n",
     );
   });
 
@@ -872,5 +872,92 @@ describe("which probes run", () => {
     expect(() =>
       parseConfig({ nodes: [{ ...solo, enabled: false }] }, TEST_PROBES),
     ).not.toThrow();
+  });
+
+  it("counts local system sources even on disabled nodes and probes", () => {
+    const system = { source: "local" };
+    const message = messageOf({
+      nodes: [
+        { ...solo, probes: { system } },
+        { ...solo, name: "retired", enabled: false, probes: { system } },
+        {
+          ...solo,
+          name: "quiet",
+          probes: { system: { ...system, enabled: false } },
+        },
+      ],
+    });
+    expect(message).toContain("only one node");
+    expect(message).toContain("solo, retired, quiet");
+  });
+
+  it.each(["monitor", { user: "monitor", port: 2222 }, {}])(
+    "rejects a local system source alongside ssh %j",
+    (ssh) => {
+      const message = messageOf({
+        nodes: [{ ...solo, ssh, probes: { system: { source: "local" } } }],
+      });
+      expect(message).toContain("node solo: probes.system.source");
+      expect(message).toContain("either `source: local` or `ssh:`");
+    },
+  );
+
+  it.each([
+    { probeDefaults: { source: "local" } },
+    { probes: { system: { source: "local" } } },
+    { probes: { reachability: { source: "local" } } },
+    { nodes: [{ ...solo, probes: { reachability: { source: "local" } } }] },
+    { nodes: [{ ...solo, probes: { speed: { source: "local" } } }] },
+    { nodes: [{ ...solo, probes: { system: { source: "ssh" } } }] },
+  ])("restricts source to local system metrics on one node: %j", (data) => {
+    expect(messageOf({ nodes: [{ ...solo, ssh: "solo" }], ...data })).toContain(
+      "source",
+    );
+  });
+
+  it("only advises adding source when the old system probe was enabled", () => {
+    const legacy = { ...solo, local: true };
+    for (const data of [
+      { probes: { system: null }, nodes: [legacy] },
+      { nodes: [{ ...legacy, probes: { system: { interval: 30 } } }] },
+    ]) {
+      const message = messageOf(data);
+      expect(message).toContain("node solo: local");
+      expect(message).toContain(
+        "`source: local` under this node's probes.system",
+      );
+      expect(message).toContain("keep enabled, interval, timeout and retries");
+    }
+    for (const data of [
+      { probes: { reachability: {} }, nodes: [legacy] },
+      { probes: { system: { enabled: false } }, nodes: [legacy] },
+      {
+        probes: { system: {} },
+        nodes: [{ ...legacy, probes: { system: { enabled: false } } }],
+      },
+    ]) {
+      const message = messageOf(data);
+      expect(message).toContain("remove `local: true`");
+      expect(message).not.toContain("source: local");
+    }
+    const message = messageOf({
+      nodes: [{ ...solo, local: false, ssh: "solo" }],
+      probes: { system: {} },
+    });
+    expect(message).toContain("node solo: local");
+    expect(message).toContain("remove the obsolete `local` key");
+    expect(message).not.toContain("source: local");
+  });
+
+  it("does not direct both a retired and a running node to the local machine", () => {
+    const message = messageOf({
+      probes: { system: null },
+      nodes: [
+        { ...solo, local: true },
+        { ...solo, name: "retired", enabled: false, local: true },
+      ],
+    });
+    expect(message).toContain("node retired: local\n    remove `local: true`");
+    expect(message.match(/`source: local`/g)).toHaveLength(1);
   });
 });

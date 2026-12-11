@@ -29,7 +29,7 @@ const SYSTEM_METRICS: readonly string[] = [
 export const systemProbeDescriptor: ProbeDescriptor = {
   name: "system",
   requiresExecutor: true,
-  summary: "load, memory, disk, traffic, ports; over ssh",
+  summary: "Linux load, memory, disk, traffic, ports; SSH or local",
   defaults: {
     interval: 60,
     timeout: 15,
@@ -103,7 +103,7 @@ export class SystemProbe implements Probe<SystemResult> {
     if (!context.executor) {
       return {
         ok: false,
-        error: { kind: "not_configured", what: "ssh access" },
+        error: { kind: "not_configured", what: "SSH or local execution" },
         durationMs: 0,
       };
     }

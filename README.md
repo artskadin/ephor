@@ -501,8 +501,31 @@ Restart `serve` after changing the YAML, then use
 through that running collector: an SSH key unlocked in your terminal may
 not be available to the service. No Ephor installation is needed on the
 monitored machine, and a failed SSH login doesn't mean the public VPN
-port is unreachable. To observe the Linux machine running `serve` itself,
-use `local: true` instead of `ssh`. It reads Linux metrics only.
+port is unreachable.
+
+To observe the Linux machine running the collector itself, omit `ssh` on
+that node and set `source: local` in its `probes.system` section:
+
+```yaml
+nodes:
+  - name: gateway
+    host: 192.0.2.1
+    probes:
+      system: { source: local, interval: 1m }
+```
+
+Only one node may use this source, even if disabled. It reads Linux
+metrics where the collector runs; it does not move the collector or
+change where public checks originate. If reachability is enabled, keep
+the node's public endpoints or disable reachability on that node.
+
+When migrating, remove `local: false`. Replace `local: true` as above
+only if you used `system`, keeping any existing timing and enablement
+settings. Otherwise just remove the old key: adding `probes.system`
+would switch the probe on. Keep the node name and the same database to
+continue its incident history. Older system readings without a machine
+identifier remain in history. Current status waits for a new measurement
+instead of attributing those readings to the configured machine.
 
 If the bastion still needs access, run `ephor setup-access my_vps_node`
 from an interactive terminal on your computer. Name the nodes or pass

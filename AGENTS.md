@@ -62,7 +62,9 @@ regions:
   restart. The collector also records incident transitions in SQLite,
   independent of `watch` and acknowledgements.
 - `system` reads Linux load, memory, disk, TCP listeners and passive
-  interface traffic via SSH, or locally with `local: true`. No agent to
+  interface traffic via SSH, or on the collector itself with the node's
+  `probes.system.source: local`. At most one node (including disabled
+  nodes) may use it, and that node cannot also set `ssh`. No agent to
   install on nodes. Without `ports`, listeners are informational; with it,
   the audit compares local TCP listeners, not what the firewall exposes.
   `bandwidth` adds utilization percentages, not an active speed test.
@@ -143,7 +145,9 @@ still means `partial`.
   `<probe>.up`, including failure. `system.up: false` is a warning about the
   measurement, not proof of a public outage. No implicit numeric thresholds.
 - `buildNodeState` uses currently declared metrics, not old settings'
-  leftovers. Endpoint observations belong to their destination and region
+  leftovers. Each system point, including `system.up`, must match the
+  journal's configured machine identity; unscoped readings are history only.
+  Endpoint observations belong to their destination and region
   settings. A failed attempt records an error without replacing the last
   measured verdict or confirming recovery. Scheduled values go stale after
   twice their interval; stale reachability does not count as a current

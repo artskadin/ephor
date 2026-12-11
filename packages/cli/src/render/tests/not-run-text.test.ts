@@ -27,8 +27,8 @@ describe("notRunText", () => {
       ),
     ).toBe(
       "not run: speed on german, hector (off in the config); speed on " +
-        "home-lab (no `ssh:` in the config); system on home-lab (no `ssh:` " +
-        "in the config)",
+        "home-lab (no SSH or local source configured); system on home-lab " +
+        "(no SSH or local source configured)",
     );
   });
 

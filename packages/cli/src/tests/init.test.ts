@@ -171,7 +171,7 @@ describe("CONFIG_TEMPLATE", () => {
     );
   });
 
-  it.each(["amsterdam", "frankfurt", "helsinki"])(
+  it.each(["amsterdam", "frankfurt", "helsinki", "gateway"])(
     "is valid with the %s example uncommented",
     (name) => {
       const config = parseConfig(parse(withExample(name)), descriptors);

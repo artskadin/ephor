@@ -52,20 +52,24 @@ function describeNode(node: ResolvedNode): string[] {
   const lines: string[] = [];
   for (const probe of node.probes.values()) {
     if (!probe.enabled) {
-      const reason =
-        probe.disabledReason === "config"
-          ? DISABLED_REASON_TEXT.config
-          : "no SSH or local: true in the config";
-      lines.push(`  ${probe.name}: ${reason}`);
+      lines.push(
+        `  ${probe.name}: ${DISABLED_REASON_TEXT[probe.disabledReason]}`,
+      );
       continue;
     }
 
     const schedule =
       probe.interval === null ? "manual only" : `every ${probe.interval}s`;
-    const access =
-      probe.name === "system"
-        ? ` via ${node.config.local ? "local commands" : "SSH"}`
-        : "";
+    let access = "";
+    if (probe.executor === "local") {
+      access = " · local Linux metrics on the machine running the collector";
+    } else if (probe.executor !== undefined) {
+      const target =
+        probe.executor.alias === undefined
+          ? "the node's host"
+          : "the configured alias";
+      access = ` · SSH via ${target} from the collector`;
+    }
     lines.push(
       `  ${probe.name}: ${schedule}${access} · timeout ${probe.timeout}s · retries ${probe.retries}`,
     );

@@ -29,6 +29,9 @@ describe("resolveNode", () => {
 
     expect(probes.get("system")).toEqual({
       name: "system",
+      executor: { alias: "solo" },
+      machine: { kind: "ssh_alias", alias: "solo" },
+      machineScope: expect.any(String),
       enabled: true,
       interval: 61,
       timeout: 11,
@@ -226,12 +229,60 @@ describe("resolveNode", () => {
     });
   });
 
-  it("treats a local node as having an executor", () => {
+  it("chooses local execution only for system, keeping normal timing and enablement", () => {
+    const local = {
+      name: "here",
+      host: "192.0.2.1",
+      probes: { system: { source: "local", retries: 0 } },
+    };
     const probes = firstNodeProbes({
-      nodes: [{ name: "here", host: "127.0.0.1", local: true }],
+      probes: {
+        system: { enabled: false, interval: 90, timeout: 17 },
+        speed: {},
+      },
+      nodes: [local],
     });
 
-    expect(probes.get("system")?.enabled).toBe(true);
+    expect(probes.get("system")).toMatchObject({
+      enabled: true,
+      executor: "local",
+      interval: 90,
+      timeout: 17,
+      retries: 0,
+    });
+    expect(probes.get("reachability")?.executor).toBeUndefined();
+    expect(probes.get("speed")).toMatchObject({
+      enabled: false,
+      disabledReason: "no-executor",
+    });
+    expect(
+      firstNodeProbes({ nodes: [local] }, asWritten).get("system")?.enabled,
+    ).toBe(true);
+    expect(
+      firstNodeProbes({
+        nodes: [
+          {
+            ...local,
+            probes: { system: { source: "local", enabled: false } },
+          },
+        ],
+      }).get("system"),
+    ).toMatchObject({ enabled: false, disabledReason: "config" });
+  });
+
+  it("never enables system just because a node has ssh", () => {
+    const probes = firstNodeProbes(
+      {
+        probes: { reachability: {} },
+        nodes: [{ name: "ssh-node", host: "192.0.2.2", ssh: "node-alias" }],
+      },
+      asWritten,
+    );
+    expect(probes.get("system")).toMatchObject({
+      enabled: false,
+      disabledReason: "config",
+    });
+    expect(probes.get("reachability")?.executor).toBeUndefined();
   });
 
   it("hands the probe its own settings without the shared keys", () => {

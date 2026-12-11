@@ -130,7 +130,12 @@ const baseProbeShape = {
 // `speed:` left blank is a written section: it switches the probe on.
 const NodeProbeConfigSchema = z.preprocess(
   (value) => value ?? {},
-  z.object(baseProbeShape).strict(),
+  z
+    .object({
+      ...baseProbeShape,
+      source: z.literal("local").optional(),
+    })
+    .strict(),
 );
 
 const GlobalProbeConfigSchema = z
@@ -360,7 +365,6 @@ const nodeShape = {
   endpoints: EndpointsSchema.optional(),
   tags: optionalSection(z.array(z.string().min(1)).default([])),
   enabled: z.boolean().default(true),
-  local: z.boolean().default(false),
   ssh: optionalSection(SshSchema.optional()),
   ports: optionalSection(z.array(PortSchema).default([])),
   bandwidth: optionalSection(BandwidthSchema.optional()),
@@ -421,17 +425,32 @@ export function buildConfigSchema(descriptors: readonly ProbeDescriptor[]) {
       }),
   );
 
-  const NodeWithKnownProbesSchema = NodeSchema.superRefine((node, context) => {
-    for (const name of Object.keys(node.probes)) {
-      if (globalByName.has(name)) continue;
-      context.addIssue({
-        ...unknownProbeIssue(name, knownNames),
-        path: ["probes"],
-      });
-    }
+  const NodeWithKnownProbesSchema = NodeSchema.extend({
+    // Only for the migration error, which also needs the global system switch.
+    local: z.unknown().optional(),
+  })
+    .strict()
+    .superRefine((node, context) => {
+      for (const [name, section] of Object.entries(node.probes)) {
+        if (section.source !== undefined && name !== "system") {
+          context.addIssue({
+            code: "custom",
+            message:
+              "`source: local` is only valid under a node's probes.system",
+            path: ["probes", name, "source"],
+          });
+        }
+        if (globalByName.has(name)) continue;
+        context.addIssue({
+          ...unknownProbeIssue(name, knownNames),
+          path: ["probes"],
+        });
+      }
 
-    checkThresholdProbes(node.thresholds, knownNames, context, ["thresholds"]);
-  });
+      checkThresholdProbes(node.thresholds, knownNames, context, [
+        "thresholds",
+      ]);
+    });
 
   return z
     .object({
@@ -450,7 +469,34 @@ export function buildConfigSchema(descriptors: readonly ProbeDescriptor[]) {
       api: optionalSection(ApiSchema.prefault({})),
     })
     .strict()
+    .transform((config, context) => {
+      const nodes = config.nodes.map(({ local, ...node }, index) => {
+        if (local !== undefined) {
+          context.addIssue({
+            code: "custom",
+            path: ["nodes", index, "local"],
+            message: localMigrationMessage(
+              local,
+              node,
+              isEnabledInConfig(config, node, "system"),
+            ),
+          });
+        }
+        return node;
+      });
+      return { ...config, nodes };
+    })
     .superRefine((config, context) => {
+      const localNodes = config.nodes.filter(
+        (node) => node.probes.system?.source === "local",
+      );
+      if (localNodes.length > 1) {
+        context.addIssue({
+          code: "custom",
+          path: ["nodes"],
+          message: `only one node may use probes.system.source: local, including disabled nodes; found: ${localNodes.map((node) => node.name).join(", ")}`,
+        });
+      }
       checkSomethingRuns(config, descriptors, context);
       for (const { name, requiredSettings } of descriptors) {
         if (
@@ -494,6 +540,14 @@ export function buildConfigSchema(descriptors: readonly ProbeDescriptor[]) {
         );
       }
       config.nodes.forEach((node, index) => {
+        if (node.probes.system?.source === "local" && node.ssh !== undefined) {
+          context.addIssue({
+            code: "custom",
+            path: ["nodes", index, "probes", "system", "source"],
+            message:
+              "choose either `source: local` or `ssh:` on this node, not both",
+          });
+        }
         if (
           node.enabled &&
           descriptors.some(
@@ -539,6 +593,24 @@ export function buildConfigSchema(descriptors: readonly ProbeDescriptor[]) {
     );
 }
 
+function localMigrationMessage(
+  local: unknown,
+  node: Node,
+  systemEnabled: boolean,
+): string {
+  if (local !== true || node.probes.system?.source === "local")
+    return "remove the obsolete `local` key";
+  if (!node.enabled)
+    return "remove `local: true`; this node is disabled. Check its system source before enabling it";
+  if (!systemEnabled)
+    return "remove `local: true`; system is off here, so do not add a probes.system section";
+  return (
+    "replace `local: true` with `source: local` under this node's probes.system " +
+    "only for the machine running the collector (one node at most); " +
+    "keep enabled, interval, timeout and retries, and remove ssh if present"
+  );
+}
+
 /**
  * A probe runs where its section is written, under `probes:` or a node's
  * own, unless a narrower `enabled: false` stops it. Nothing runs by
@@ -557,8 +629,14 @@ export function isEnabledInConfig(
   return config.probes[probeName]?.enabled ?? false;
 }
 
-export function hasExecutor(node: Node): boolean {
-  return node.local || node.ssh !== undefined;
+export function executorFor(
+  node: Node,
+  descriptor: ProbeDescriptor,
+): "local" | Ssh | undefined {
+  if (!descriptor.requiresExecutor) return undefined;
+  if (descriptor.name === "system" && node.probes.system?.source === "local")
+    return "local";
+  return node.ssh;
 }
 
 // A config that measures nothing would start, and show an empty table.
@@ -579,7 +657,8 @@ function checkSomethingRuns(
     nodes.some(
       (node) =>
         isEnabledInConfig(config, node, descriptor.name) &&
-        (!descriptor.requiresExecutor || hasExecutor(node)),
+        (!descriptor.requiresExecutor ||
+          executorFor(node, descriptor) !== undefined),
     ),
   );
   if (runsSomewhere) return;
@@ -591,7 +670,7 @@ function checkSomethingRuns(
       .filter(isOnSomewhere)
       .map(
         ({ name }) =>
-          `${name} is on, but no node has \`ssh:\` or \`local: true\` for it.`,
+          `${name} is on, but no node has \`ssh:\`${name === "system" ? " or `probes.system.source: local`" : ""} for it.`,
       ),
     "",
     "A probe runs where its section is written: under `probes:` on every",

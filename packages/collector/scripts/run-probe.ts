@@ -60,7 +60,7 @@ const outcome = await probe.run({
   bandwidth: target.config.bandwidth,
   executor: createExecutor(
     target.config,
-    timeoutMs,
+    resolvedProbe,
     new SshGates({ inspect: inspectSshOptions, logger }),
   ),
   startedAt: Math.floor(startedAt / 1000),

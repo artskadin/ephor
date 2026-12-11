@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseConfig } from "../../config/load";
-import { resolveConfig } from "../../config/resolve";
+import { machineScope, resolveConfig } from "../../config/resolve";
 import {
   TEST_PROBES,
   withUsualProbes,
@@ -57,6 +57,15 @@ const point = (
   node: "solo",
   metric,
   ...fields,
+  ...(!metric.startsWith("reachability.") && {
+    meta: {
+      machineScope: machineScope({
+        kind: "ssh_alias",
+        alias: fields.node ?? "solo",
+      }),
+      ...fields.meta,
+    },
+  }),
 });
 
 /** Fixture intervals: system 61s, reachability 301s. */
@@ -83,6 +92,24 @@ const QUIET: MetricPoint[] = [
 ];
 
 describe("buildNodeState", () => {
+  it("does not assign unscoped system history to the currently configured machine", () => {
+    const state = firstOf(
+      soloConfig({
+        probes: { reachability: { enabled: false } },
+        thresholds: { "system.disk_percent": { warn: 85, critical: 95 } },
+      }),
+      [
+        { ts: NOW, node: "solo", metric: "system.disk_percent", value: 98 },
+        { ts: NOW, node: "solo", metric: "system.up", ok: false },
+      ],
+    );
+    expect(state).toMatchObject({
+      status: "unknown",
+      reasons: ["system has not reported yet"],
+      metrics: [],
+    });
+  });
+
   // A table needs to know which columns a node has at all, and `metrics`
   // cannot say it: a probe that is off and one that has not reported both
   // leave no views behind.
@@ -171,7 +198,7 @@ describe("buildNodeState", () => {
     {
       problem: "system has no SSH configuration",
       nodeSettings: {},
-      reason: "no probes can run: system (no `ssh:` in the config)",
+      reason: "no probes can run: system (no SSH or local source configured)",
     },
     {
       problem: "all probes are off in the config",

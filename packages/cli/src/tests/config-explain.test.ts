@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -16,9 +16,8 @@ probes:
 nodes:
   - name: gateway
     host: 203.0.113.10
-    local: true
     probes:
-      system: { interval: 90s, retries: 0 }
+      system: { source: local, interval: 90s, retries: 0 }
     endpoints:
       vpn: { tcp: 443 }
       site: { https: "https://vpn.example.com/private-path?signature=private-signature" }
@@ -60,10 +59,10 @@ describe("ephor config explain", () => {
     expect(result.stderr).toBe("");
     expect(result.stdout).toContain(`Config: ${configPath}`);
     expect(result.stdout).toContain(
-      "system: every 90s via local commands · timeout 19s · retries 0",
+      "system: every 90s · local Linux metrics on the machine running the collector · timeout 19s · retries 0",
     );
     expect(result.stdout).toContain(
-      "system: every 61s via SSH · timeout 19s · retries 2",
+      "system: every 61s · SSH via the node's host from the collector · timeout 19s · retries 2",
     );
     expect(result.stdout).toContain("targets: ru, kz · control: de");
     expect(result.stdout).toContain("vpn: tcp 203.0.113.10:443");
@@ -74,7 +73,7 @@ describe("ephor config explain", () => {
       "wireguard: udp 203.0.113.10:51820 (not measured)",
     );
     expect(result.stdout).toContain(
-      "system: no SSH or local: true in the config",
+      "system: no SSH or local source configured",
     );
     expect(result.stdout).toContain("reachability: off in the config");
     expect(result.stdout).toContain("retired (disabled in config)");
@@ -120,6 +119,23 @@ describe("ephor config explain", () => {
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("endpoints.vpn");
   });
+
+  it.each([["config", "explain"], ["serve"], ["check"]])(
+    "refuses the old node switch in %s without rewriting the inventory",
+    async (...args) => {
+      const legacy = CONFIG.replace(
+        "    probes:\n      system: { source: local,",
+        "    local: true\n    probes:\n      system: {",
+      );
+      writeFileSync(configPath, legacy);
+      const result = await ephor([...args, "--config", configPath]);
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain("node gateway: local");
+      expect(result.stderr).toContain("`source: local`");
+      expect(result.stdout).toBe("");
+      expect(readFileSync(configPath, "utf8")).toBe(legacy);
+    },
+  );
 
   it.each([
     { command: "config explain", args: ["config", "explain"] },
@@ -168,7 +184,10 @@ describe("ephor config explain", () => {
         `warning: YAML TAG_RESOLVE_FAILED (${configPath}) at line ${line + 1}, column 10`,
       );
       expect(result.stdout + result.stderr).not.toContain("TEST_SECRET_HOST");
-      if (code === 0) expect(result.stdout).toContain("via SSH");
+      if (code === 0)
+        expect(result.stdout).toContain(
+          "SSH via the configured alias from the collector",
+        );
       else expect(result.stderr).toContain("no API token");
     },
   );
