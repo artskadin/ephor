@@ -1,5 +1,7 @@
 // JSON for journald and `docker logs`, columns and colour for a terminal.
 
+import { terminalText } from "../terminal-text";
+
 export type LogLevel = "debug" | "info" | "warn" | "error" | "silent";
 
 const LOG_LEVELS: readonly LogLevel[] = [
@@ -33,6 +35,8 @@ export type LogFields = Readonly<Record<string, unknown>>;
 
 /** Keys a field may not occupy in the JSON output; see `formatJson`. */
 const RESERVED_KEYS: readonly string[] = ["ts", "level", "msg"];
+const UNREADABLE_FIELD = Symbol("unreadable field");
+const NOT_SERIALISABLE = "[not serialisable]";
 
 export interface Logger {
   debug(message: string, fields?: LogFields): void;
@@ -51,7 +55,7 @@ export interface LoggerOptions {
   color?: boolean | undefined;
   /** Epoch milliseconds. Injected so tests do not depend on the clock. */
   now?: (() => number) | undefined;
-  /** Receives one finished line, without a trailing newline. */
+  /** Receives one formatted record, without a trailing newline. */
   write?: ((line: string) => void) | undefined;
   environment?: Readonly<Record<string, string | undefined>> | undefined;
   /** Whether the sink is a terminal. Decides format and colour. */
@@ -126,10 +130,16 @@ class StructuredLogger implements Logger {
   }
 
   child(fields: LogFields): Logger {
-    return new StructuredLogger(this.settings, {
+    return new StructuredLogger(this.settings, this.mergeFields(fields));
+  }
+
+  private mergeFields(fields: LogFields): LogFields {
+    return {
       ...this.boundFields,
-      ...fields,
-    });
+      ...(this.settings.format === "pretty"
+        ? readPrettyFields(fields)
+        : fields),
+    };
   }
 
   private log(
@@ -139,9 +149,7 @@ class StructuredLogger implements Logger {
   ): void {
     if (LEVEL_RANK[level] < this.settings.minimumRank) return;
 
-    const merged = fields
-      ? { ...this.boundFields, ...fields }
-      : this.boundFields;
+    const merged = fields ? this.mergeFields(fields) : this.boundFields;
     const time = this.settings.now();
 
     this.settings.write(
@@ -150,6 +158,19 @@ class StructuredLogger implements Logger {
         : formatPretty(this.settings, time, level, message, merged),
     );
   }
+}
+
+function readPrettyFields(fields: LogFields): LogFields {
+  const entries: [PropertyKey, unknown][] = [];
+  for (const key of Reflect.ownKeys(fields)) {
+    try {
+      if (!Object.getOwnPropertyDescriptor(fields, key)?.enumerable) continue;
+      entries.push([key, Reflect.get(fields, key)]);
+    } catch {
+      entries.push([key, UNREADABLE_FIELD]);
+    }
+  }
+  return Object.fromEntries(entries);
 }
 
 function formatJson(
@@ -203,19 +224,28 @@ function formatPretty(
     // Dropped as JSON.stringify drops them, so both formats agree.
     if (value === undefined) continue;
 
-    if (value instanceof Error) {
-      pairs.push(`${key}=${value.name}: ${value.message}`);
-      if (value.stack) stacks.push(indent(value.stack));
-      continue;
-    }
+    const field = renderString(key);
+    try {
+      if (!(value instanceof Error)) {
+        pairs.push(`${field}=${renderValue(value)}`);
+        continue;
+      }
 
-    pairs.push(`${key}=${renderValue(value)}`);
+      const name = terminalText(String(value.name));
+      const detail = terminalText(String(value.message));
+      const stack = value.stack;
+      // The stack may contain line breaks from the error's name or message.
+      if (stack) stacks.push(`    ${terminalText(String(stack)).trim()}`);
+      pairs.push(`${field}=${name}: ${detail}`);
+    } catch {
+      pairs.push(`${field}=${NOT_SERIALISABLE}`);
+    }
   }
 
   const tail = pairs.length > 0 ? `  ${pairs.join(" ")}` : "";
   const trace = stacks.length > 0 ? `\n${stacks.join("\n")}` : "";
 
-  return `${head} ${message}${tail}${trace}`;
+  return `${head} ${terminalText(message)}${tail}${trace}`;
 }
 
 function jsonReplacer(_key: string, value: unknown): unknown {
@@ -246,17 +276,17 @@ function describeError(error: Error): Record<string, unknown> {
 }
 
 function renderValue(value: unknown): string {
-  if (typeof value === "bigint") return value.toString();
-  if (typeof value === "string") {
-    return /[\s"=]/.test(value) ? JSON.stringify(value) : value;
-  }
-  if (value === null || typeof value !== "object") return String(value);
+  if (value === UNREADABLE_FIELD) return NOT_SERIALISABLE;
+  if (typeof value === "string") return renderString(value);
+  if (value === null || typeof value !== "object")
+    return terminalText(String(value));
 
-  try {
-    return JSON.stringify(value, jsonReplacer) ?? String(value);
-  } catch {
-    return "[not serialisable]";
-  }
+  return terminalText(JSON.stringify(value, jsonReplacer) ?? String(value));
+}
+
+function renderString(value: string): string {
+  const text = terminalText(value);
+  return /[\s"=]/.test(text) ? JSON.stringify(text) : text;
 }
 
 function formatLocalTime(date: Date): string {
@@ -266,13 +296,6 @@ function formatLocalTime(date: Date): string {
   const millis = String(date.getMilliseconds()).padStart(3, "0");
 
   return `${hours}:${minutes}:${seconds}.${millis}`;
-}
-
-function indent(text: string): string {
-  return text
-    .split("\n")
-    .map((line) => `    ${line.trim()}`)
-    .join("\n");
 }
 
 // An escape, not the byte: git would treat the file as binary.

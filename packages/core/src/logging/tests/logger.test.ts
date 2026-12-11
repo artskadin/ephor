@@ -277,6 +277,23 @@ describe("json output", () => {
       fieldsError: "not serialisable",
     });
   });
+
+  it("preserves external text in JSON messages, fields and errors", () => {
+    const { logger, lines } = capture();
+    const detail = "closed\r\u001b[2K\nretry\u2028here\u202e";
+    const field = "reason\u0085code";
+    const cause = new Error(detail);
+    cause.name = "SSH\u202eError";
+    cause.stack = `${cause.name}: ${detail}\n    at /path with spaces`;
+
+    logger.error(detail, { [field]: { [field]: detail }, cause });
+
+    expect(records(lines)[0]).toMatchObject({
+      msg: detail,
+      [field]: { [field]: detail },
+      cause: { name: cause.name, message: detail, stack: cause.stack },
+    });
+  });
 });
 
 describe("child loggers", () => {
@@ -339,7 +356,7 @@ describe("pretty output", () => {
     expect(lines[0]).toContain('detail="Permission denied (publickey)"');
   });
 
-  it("puts an error's stack on its own indented lines", () => {
+  it("puts an error's stack on its own indented line", () => {
     const { logger, lines } = capture({ format: "pretty", color: false });
 
     logger.error("crashed", { cause: new Error("boom") });
@@ -347,7 +364,108 @@ describe("pretty output", () => {
     const [head, ...rest] = lines[0]?.split("\n") ?? [];
 
     expect(head).toContain("cause=Error: boom");
-    expect(rest[0]).toMatch(/^ {4}Error: boom/);
+    expect(rest).toHaveLength(1);
+    expect(rest[0]).toMatch(/^ {4}Error: boom.* at /);
+  });
+
+  it.each([false, true])(
+    "cleans all text fields before writing a pretty record (colour: %s)",
+    (color) => {
+      const { logger, lines } = capture({ format: "pretty", color });
+      const failure = new Error("closed\r\ntry again\u2029");
+      failure.name = "SSH\u202eError";
+      failure.stack = "Error: closed\r\nWARN forged\n    at /path with spaces";
+
+      logger
+        .child({ "bad\u202e field": "route\u001b[2K\tblocked" })
+        .error("probe failed\r\nWARN another\u2028message", {
+          nested: { "point\u202e": ["ru\u0085south", "de\u2029west"] },
+          path: "/path with spaces/ephor",
+          cause: failure,
+        });
+
+      const head = color
+        ? `\u001b[90m${localStamp()}\u001b[0m \u001b[31mERROR\u001b[0m`
+        : `${localStamp()} ERROR`;
+      expect(lines).toEqual([
+        `${head} probe failed  WARN another message  ` +
+          '"bad  field"="route [2K blocked" nested={"point ":["ru south","de west"]} ' +
+          'path="/path with spaces/ephor" cause=SSH Error: closed  try again \n' +
+          "    Error: closed  WARN forged     at /path with spaces",
+      ]);
+    },
+  );
+
+  it("keeps the record and other fields when an error cannot be rendered", () => {
+    const { logger, lines } = capture({ format: "pretty", color: false });
+    const cause = new Error("failed");
+    Object.defineProperty(cause, "stack", {
+      get() {
+        throw new Error("stack unavailable");
+      },
+    });
+
+    expect(() =>
+      logger.error("failed", { cause, node: "achilles" }),
+    ).not.toThrow();
+    expect(lines).toEqual([
+      `${localStamp()} ERROR failed  cause=[not serialisable] node=achilles`,
+    ]);
+  });
+
+  it.each(["call", "child"] as const)(
+    "keeps the message and other fields when a %s field cannot be read",
+    (source) => {
+      const { logger, lines } = capture({ format: "pretty", color: false });
+      const fields = {
+        get detail() {
+          throw new Error("detail unavailable");
+        },
+        node: "achilles",
+      };
+
+      expect(() => {
+        if (source === "call") logger.warn("probe failed", fields);
+        else logger.child(fields).warn("probe failed");
+      }).not.toThrow();
+      expect(lines).toEqual([
+        `${localStamp()} WARN  probe failed  detail=[not serialisable] node=achilles`,
+      ]);
+    },
+  );
+
+  it("allows a call to replace an unreadable field bound to a pretty child", () => {
+    const { logger, lines } = capture({ format: "pretty", color: false });
+    const child = logger.child({
+      node: "achilles",
+      get detail() {
+        throw new Error("detail unavailable");
+      },
+    });
+
+    child.warn("probe failed", { detail: "timeout" });
+
+    expect(lines).toEqual([
+      `${localStamp()} WARN  probe failed  node=achilles detail=timeout`,
+    ]);
+  });
+
+  it("ignores an inherited field revealed when a getter removes the own field", () => {
+    const { logger, lines } = capture({ format: "pretty", color: false });
+    const fields = {
+      get detail() {
+        Reflect.deleteProperty(this, "node");
+        return "timeout";
+      },
+      node: "own",
+    };
+    Object.setPrototypeOf(fields, { node: "inherited" });
+
+    logger.warn("probe failed", fields);
+
+    expect(lines).toEqual([
+      `${localStamp()} WARN  probe failed  detail=timeout`,
+    ]);
   });
 
   it("emits no escape sequences when colour is off", () => {

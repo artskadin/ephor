@@ -163,6 +163,7 @@ export type {
   QueryFilter,
   Storage,
 } from "./storage/types";
+export { terminalText } from "./terminal-text";
 export type { MetricPoint } from "./types/metrics";
 export type { ProbeError, ProbeOutcome } from "./types/probe";
 export type {

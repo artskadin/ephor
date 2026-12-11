@@ -1,11 +1,14 @@
-import type {
-  CountryEvidence,
-  IncidentDetailResponse,
-  IncidentEvent,
-  IncidentSubject,
-  JournalEntry,
-  RecordedCoverageGap,
+import {
+  type CountryEvidence,
+  type IncidentDetailResponse,
+  type IncidentEvent,
+  type IncidentSubject,
+  type JournalEntry,
+  type RecordedCoverageGap,
+  terminalText,
 } from "@ephorate/core";
+
+export { terminalText };
 
 const STATES = {
   open: "Open",
@@ -175,11 +178,6 @@ export function coverageGapWindow({
       .replace("T", " ")
       .replace(/\.000Z$/, "Z");
   return `${stamp(fromMs)} → ${stamp(toMs)}`;
-}
-
-/** Evidence may contain SSH stderr or text from a remote collector. */
-export function terminalText(text: string): string {
-  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
 }
 
 export function textLineStarts(lines: readonly string[]): number[] {
