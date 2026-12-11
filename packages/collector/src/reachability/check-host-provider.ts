@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   type HttpRequester,
   hostWithPort,
@@ -25,29 +26,6 @@ interface CheckHostProviderOptions {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
-
-/** `/nodes/hosts`. */
-interface VantageListResponse {
-  nodes: Record<
-    string,
-    {
-      asn: string;
-      ip: string;
-      location: [countryCode: string, country: string, city: string];
-    }
-  >;
-}
-
-/** `/check-<method>`. */
-interface CheckStartResponse {
-  ok?: number;
-  request_id?: string;
-  error?: string;
-  /** The vantage points the service accepted for this check. */
-  nodes?: Record<string, unknown>;
-}
-
-type CheckResultResponse = Record<string, unknown>;
 
 export class CheckHostProvider implements ReachabilityProvider {
   readonly id = "check-host.net";
@@ -80,7 +58,7 @@ export class CheckHostProvider implements ReachabilityProvider {
       return this.cachedVantages;
     }
 
-    const response = await requester.getJson<VantageListResponse>(
+    const response = await requester.getJson<unknown>(
       `${API_BASE}/nodes/hosts`,
     );
 
@@ -96,6 +74,7 @@ export class CheckHostProvider implements ReachabilityProvider {
     requester,
   }: ReachabilityRequest): Promise<ProbeReading[]> {
     const method = target.method;
+    if (vantages.length === 0) return [];
     const hostParam =
       target.method === "tcp"
         ? hostWithPort(target.host, target.port)
@@ -104,35 +83,20 @@ export class CheckHostProvider implements ReachabilityProvider {
       (vantage) => `node=${encodeURIComponent(vantage.id)}`,
     );
 
-    const start = await requester.getJson<CheckStartResponse>(
+    const start = await requester.getJson<unknown>(
       `${API_BASE}/check-${method}?host=${encodeURIComponent(hostParam)}&${nodeParams.join("&")}`,
     );
-
-    if (!start.request_id) {
-      throw new Error(start.error ?? `${this.id} did not return a request id`);
-    }
-
-    // What the service accepted, not what was asked: an offline vantage
-    // point is dropped silently and would never report.
-    const expectedCount = start.nodes
-      ? Object.keys(start.nodes).length
-      : vantages.length;
-
-    const raw = await this.pollResults(
-      requester,
-      start.request_id,
-      expectedCount,
+    const { requestId, accepted } = parseStart(start);
+    // An omitted list gives no exclusions. An empty list drops every point.
+    const expected = new Set(
+      vantages
+        .map(({ id }) => id)
+        .filter((id) => accepted === undefined || accepted.has(id)),
     );
+    const raw = await this.pollResults(requester, requestId, expected);
 
     return vantages.map((vantage) =>
-      toReading(
-        vantage,
-        method,
-        Object.hasOwn(raw, vantage.id) &&
-          (start.nodes === undefined || Object.hasOwn(start.nodes, vantage.id))
-          ? raw[vantage.id]
-          : undefined,
-      ),
+      toReading(vantage, method, raw.get(vantage.id)),
     );
   }
 
@@ -140,50 +104,127 @@ export class CheckHostProvider implements ReachabilityProvider {
   private async pollResults(
     requester: HttpRequester,
     requestId: string,
-    expectedCount: number,
-  ): Promise<CheckResultResponse> {
+    expected: ReadonlySet<string>,
+  ): Promise<Map<string, unknown>> {
     const deadline = this.now() + this.pollTimeoutMs;
+    const url = `${API_BASE}/check-result/${encodeURIComponent(requestId)}`;
     // Counted as well as timed: an injected clock and sleep that do not
     // advance together would otherwise spin forever.
     const maxPolls = Math.ceil(
       this.pollTimeoutMs / Math.max(this.pollIntervalMs, 1),
     );
     let polls = 0;
-    let latest: CheckResultResponse = {};
+    const results = new Map<string, unknown>();
 
-    while (this.now() < deadline && polls < maxPolls) {
+    while (
+      results.size < expected.size &&
+      this.now() < deadline &&
+      polls < maxPolls
+    ) {
       polls++;
       await this.sleep(this.pollIntervalMs);
 
-      const response = await requester.getJson<unknown>(
-        `${API_BASE}/check-result/${requestId}`,
-      );
-      if (!isRecord(response))
+      const response = await requester.getJson<unknown>(url);
+      if (!isSuccessfulResponse(response))
         throw new ProviderResponseError(
           "check-host.net returned an invalid result response",
         );
-      latest = response;
 
-      const finished = Object.values(latest).filter(
-        (result) => result !== null,
-      ).length;
+      for (const id of expected) {
+        if (!Object.hasOwn(response, id)) continue;
+        const result = response[id];
+        if (result === null || result === undefined) continue;
 
-      if (finished >= expectedCount) return latest;
+        // Polls describe the same job. Neither conflicting answer can
+        // establish an outage or a recovery.
+        if (!results.has(id)) results.set(id, result);
+        else if (!isDeepStrictEqual(results.get(id), result)) {
+          throw new ProviderResponseError(
+            "check-host.net returned conflicting results for the same point",
+          );
+        }
+      }
     }
 
-    return latest;
+    return results;
   }
 
-  private selectVantages(response: VantageListResponse): Vantage[] {
+  private selectVantages(response: unknown): Vantage[] {
+    const invalid = () =>
+      new ProviderResponseError(
+        "check-host.net returned an invalid point list",
+      );
+    if (!isSuccessfulResponse(response) || !isRecord(response.nodes))
+      throw invalid();
     const countries = new Set(regionCountries(this.options.regions));
     // A single job uses the eligible points this provider lists.
     return Object.entries(response.nodes).flatMap(([id, info]) => {
-      const countryCode = info.location[0].toLowerCase();
+      if (!isPointId(id) || !isRecord(info) || !Array.isArray(info.location))
+        throw invalid();
+      const [code, country, city] = info.location as unknown[];
+      if (
+        typeof code !== "string" ||
+        !/^[a-z]{2}$/i.test(code) ||
+        typeof country !== "string" ||
+        typeof city !== "string"
+      )
+        throw invalid();
+      const countryCode = code.toLowerCase();
       return countries.has(countryCode)
-        ? [{ id, countryCode, city: info.location[2], network: "datacenter" }]
+        ? [{ id, countryCode, city, network: "datacenter" }]
         : [];
     });
   }
+}
+
+function isPointId(id: string): boolean {
+  return id !== "ok" && id !== "error" && /^[a-z0-9][a-z0-9.-]*$/i.test(id);
+}
+
+function isSuccessfulResponse(
+  value: unknown,
+): value is Record<string, unknown> {
+  return (
+    isRecord(value) &&
+    !Object.hasOwn(value, "error") &&
+    (!Object.hasOwn(value, "ok") || value.ok === 1)
+  );
+}
+
+function parseStart(start: unknown): {
+  requestId: string;
+  accepted: ReadonlySet<string> | undefined;
+} {
+  const invalid = () =>
+    new ProviderResponseError(
+      "check-host.net returned an invalid check start response",
+    );
+  if (isRecord(start) && start.error === "too many requests")
+    throw new ProviderResponseError(
+      "check-host.net refused the check: too many requests",
+    );
+  if (!isSuccessfulResponse(start)) throw invalid();
+
+  const { request_id: requestId, nodes } = start;
+  // URL parsers normalise dot segments even when percent-encoded.
+  if (
+    typeof requestId !== "string" ||
+    !requestId.isWellFormed() ||
+    requestId.trim() === "" ||
+    requestId === "." ||
+    requestId === ".."
+  )
+    throw invalid();
+
+  if (nodes === undefined) return { requestId, accepted: undefined };
+  if (!isRecord(nodes)) throw invalid();
+  const accepted = new Set<string>();
+  for (const [id, info] of Object.entries(nodes)) {
+    if (!isPointId(id) || !(Array.isArray(info) || isRecord(info)))
+      throw invalid();
+    accepted.add(id);
+  }
+  return { requestId, accepted };
 }
 
 function toReading(

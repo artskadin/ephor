@@ -7,6 +7,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { ReachabilityProbe } from "../../probes/reachability/reachability-probe";
 import { CheckHostProvider } from "../check-host-provider";
+import { ProviderResponseError } from "../provider-response-error";
 
 /**
  * Answers from a script of canned responses, recording what was asked. Time
@@ -112,6 +113,30 @@ function readingFor(
 }
 
 describe("listVantages", () => {
+  it.each([
+    null,
+    [],
+    {},
+    { nodes: [] },
+    { nodes: { ru1: null } },
+    { nodes: { ru1: { location: "ru" } } },
+    { nodes: { ru1: { location: ["rus", "Russia", "Moscow"] } } },
+    { nodes: { ru1: { location: ["ru", "Russia", 42] } } },
+    { nodes: { "": { location: ["ru", "Russia", "Moscow"] } } },
+    { nodes: { "ru\n1": { location: ["ru", "Russia", "Moscow"] } } },
+    { nodes: {}, error: "fixture-private" },
+    { ok: false, ...NODES_RESPONSE },
+  ])("rejects malformed discovery without caching it: %j", async (invalid) => {
+    const { provider, requester } = providerWith((_url, call) =>
+      call === 0 ? invalid : NODES_RESPONSE,
+    );
+    await expect(provider.listVantages(requester)).rejects.toBeInstanceOf(
+      ProviderResponseError,
+    );
+    expect(await provider.listVantages(requester)).toHaveLength(4);
+    expect(requester.urls).toHaveLength(2);
+  });
+
   it("uses points in both control countries and ignores unconfigured countries", async () => {
     const { provider, requester } = providerWith(() => NODES_RESPONSE);
 
@@ -243,6 +268,174 @@ describe("probe", () => {
     return (url: string) =>
       url.includes("/check-result/") ? results : { ok: 1, request_id: "req-1" };
   }
+
+  it.each([
+    null,
+    [],
+    {},
+    { request_id: 7 },
+    { request_id: " " },
+    { request_id: "." },
+    { request_id: ".." },
+    { request_id: "\ud800" },
+    { request_id: "r", nodes: null },
+    { request_id: "r", nodes: [] },
+    { request_id: "r", nodes: { ru1: false } },
+    { request_id: "r", ok: 0 },
+    { request_id: "r", ok: "1" },
+    { request_id: "r", error: "fixture-private" },
+    { error: "fixture-private" },
+  ])("rejects a malformed start before polling: %j", async (start) => {
+    const { provider, requester } = providerWith(() => start);
+    const failure = await provider
+      .probe({ target: TARGET, vantages: VANTAGES, requester })
+      .catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(ProviderResponseError);
+    expect((failure as Error).message).not.toContain("fixture-private");
+    expect(requester.urls).toHaveLength(1);
+  });
+
+  it("keeps an opaque request ID in a single result path segment", async () => {
+    const id = "job/next?foo=a#part%2F";
+    const { provider, requester } = providerWith((_url, call) =>
+      call === 0
+        ? { request_id: id }
+        : { ru1: [{ time: 0 }], de1: [{ time: 0 }] },
+    );
+
+    await provider.probe({ target: TARGET, vantages: VANTAGES, requester });
+    const result = new URL(requester.urls[1] ?? "");
+    expect(result.pathname.split("/").map(decodeURIComponent)).toEqual([
+      "",
+      "check-result",
+      id,
+    ]);
+    expect(result.search).toBe("");
+    expect(result.hash).toBe("");
+  });
+
+  it.each([true, false])(
+    "waits for the requested IDs despite an extra result (accepted list present: %s)",
+    async (explicit) => {
+      const { provider, requester } = providerWith((_url, call) => {
+        if (call === 0)
+          return {
+            request_id: "r",
+            ...(explicit ? { nodes: { ru1: [], de1: [], outside: [] } } : {}),
+          };
+        if (call === 1)
+          return {
+            outside: [{ time: 0 }],
+            other: [{ time: 0 }],
+            ru1: [{ time: 0.1 }],
+            de1: null,
+          };
+        return { de1: [{ error: "Connection timed out" }] };
+      });
+
+      const readings = await provider.probe({
+        target: TARGET,
+        vantages: VANTAGES,
+        requester,
+      });
+      expect(requester.urls).toHaveLength(3);
+      expect(readings).toHaveLength(2);
+      expect(readingFor(readings, "ru1")).toMatchObject({ ok: true, rtt: 0.1 });
+      expect(readingFor(readings, "de1")).toMatchObject({
+        ok: false,
+        error: "Connection timed out",
+      });
+    },
+  );
+
+  it("does not count a rejected point even if it replies before an accepted point", async () => {
+    const { provider, requester } = providerWith((_url, call) => {
+      if (call === 0) return { request_id: "r", nodes: { ru1: [] } };
+      if (call === 1) return { de1: [{ time: 0.02 }] };
+      return { ru1: [{ time: 0.03 }] };
+    });
+
+    const readings = await provider.probe({
+      target: TARGET,
+      vantages: VANTAGES,
+      requester,
+    });
+    expect(requester.urls).toHaveLength(3);
+    expect(readingFor(readings, "ru1").ok).toBe(true);
+    expect(readingFor(readings, "de1")).toMatchObject({
+      observed: false,
+      error: "no response",
+    });
+  });
+
+  it.each([
+    { repeat: { ru1: [{ time: 0.01, address: "192.0.2.1" }] } },
+    { repeat: { ru1: [{ address: "192.0.2.1", time: 0.01 }] } },
+    { repeat: { ru1: null } },
+    { repeat: {} },
+  ])(
+    "keeps a completed reading across compatible polls: $repeat",
+    async ({ repeat }) => {
+      const { provider, requester } = providerWith((_url, call) => {
+        if (call === 0) return { request_id: "r" };
+        if (call === 1)
+          return { ru1: [{ time: 0.01, address: "192.0.2.1" }], de1: null };
+        return { ...repeat, de1: [{ time: 0.02 }] };
+      });
+
+      const readings = await provider.probe({
+        target: TARGET,
+        vantages: VANTAGES,
+        requester,
+      });
+      expect(readingFor(readings, "ru1")).toMatchObject({
+        ok: true,
+        rtt: 0.01,
+      });
+      expect(readingFor(readings, "de1")).toMatchObject({
+        ok: true,
+        rtt: 0.02,
+      });
+      expect(requester.urls).toHaveLength(3);
+    },
+  );
+
+  it("rejects conflicting HTTPS readings without quoting the remote payload", async () => {
+    const { provider, requester } = providerWith((_url, call) => {
+      if (call === 0) return { request_id: "r" };
+      if (call === 1) return { ru1: [[1, 0.01]], de1: null };
+      return { ru1: [[0, 0.02, "fixture-private"]], de1: [[1, 0.02]] };
+    });
+
+    await expect(
+      provider.probe({ target: HTTPS_TARGET, vantages: VANTAGES, requester }),
+    ).rejects.toMatchObject({
+      name: "ProviderResponseError",
+      message: "check-host.net returned conflicting results for the same point",
+    });
+  });
+
+  it.each([{}, { outside: [] }])(
+    "does not poll when no requested point was accepted: %j",
+    async (nodes) => {
+      const { provider, requester } = providerWith(() => ({
+        request_id: "r",
+        nodes,
+      }));
+      const readings = await provider.probe({
+        target: TARGET,
+        vantages: VANTAGES,
+        requester,
+      });
+      expect(requester.urls).toHaveLength(1);
+      expect(readings).toHaveLength(2);
+      for (const reading of readings)
+        expect(reading).toMatchObject({
+          observed: false,
+          error: "no response",
+        });
+    },
+  );
 
   it("sends the full HTTPS URL, including the port, path and query", async () => {
     const { provider, requester } = providerWith(
@@ -448,17 +641,20 @@ describe("probe", () => {
     },
   );
 
-  it.each([{ result: null }, { result: [] }, { result: "unavailable" }])(
-    "rejects a malformed result envelope: $result",
-    async ({ result }) => {
-      const { provider, requester } = providerWith((url) =>
-        url.includes("/check-result/") ? result : { request_id: "r" },
-      );
-      await expect(
-        provider.probe({ target: TARGET, vantages: VANTAGES, requester }),
-      ).rejects.toThrow("check-host.net returned an invalid result response");
-    },
-  );
+  it.each([
+    { result: null },
+    { result: [] },
+    { result: "unavailable" },
+    { result: { error: "fixture-private" } },
+    { result: { ok: false, ru1: [{ time: 0.01 }], de1: [{ time: 0.02 }] } },
+  ])("rejects a malformed result envelope: $result", async ({ result }) => {
+    const { provider, requester } = providerWith((url) =>
+      url.includes("/check-result/") ? result : { request_id: "r" },
+    );
+    await expect(
+      provider.probe({ target: TARGET, vantages: VANTAGES, requester }),
+    ).rejects.toThrow("check-host.net returned an invalid result response");
+  });
 
   // http is a flat array whose first field is a numeric success flag.
   it("reads the numeric flag of an http result", async () => {

@@ -278,7 +278,7 @@ function collectorFor(
           regions: settings.regions,
           vantageTtlMs: 60_000,
           pollIntervalMs: 1,
-          pollTimeoutMs: 1,
+          pollTimeoutMs: 2,
           now: () => providerNowMs,
           sleep: async (ms) => {
             providerNowMs += ms;
@@ -351,6 +351,150 @@ function checkHostFixture() {
 }
 
 describe("endpoint history in the collector", () => {
+  it.each(["ok", "blocked"] as const)(
+    "does not open or recover a network incident on contradictory polls after %s",
+    async (verdict) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+      const storage = new SqliteStorage(":memory:");
+      const { requester } = checkHostFixture();
+      const pass = [{ time: 0.01 }];
+      const fail = [{ error: "Connection timed out" }];
+      const initial = verdict === "ok" ? pass : fail;
+      const opposite = verdict === "ok" ? fail : pass;
+      let job = 0;
+      let polls = 0;
+      const collector = collectorFor(storage, {
+        async getJson<T>(url: string): Promise<T> {
+          const path = new URL(url).pathname;
+          if (path === "/check-tcp") return { request_id: `tcp-${++job}` } as T;
+          if (path === "/check-result/tcp-1")
+            return { ru: initial, eu: pass } as T;
+          if (path === "/check-result/tcp-2") {
+            polls++;
+            return (
+              polls === 1
+                ? { ru: initial, eu: null }
+                : { ru: opposite, eu: pass }
+            ) as T;
+          }
+          return requester.getJson<T>(url);
+        },
+      });
+      const incidents = () =>
+        storage.listIncidents({
+          from: 1_800_000_000,
+          to: 1_800_000_021,
+          limit: 10,
+        });
+      try {
+        await storage.migrate();
+        await collector.runNow().finished;
+        const before = await incidents();
+        expect(before).toHaveLength(verdict === "ok" ? 0 : 1);
+        clock.mockReturnValue(1_800_000_020_000);
+        await collector.runNow().finished;
+        expect(polls).toBe(2);
+        const [state] = buildNodeState({
+          nodes: collector.nodes,
+          points: await storage.latest(),
+          now: Date.now() / 1000,
+        });
+        expect(state?.endpoints).toMatchObject([
+          {
+            name: "vpn",
+            verdict,
+            ageSeconds: 20,
+            error: expect.stringMatching(/^bad_response: .*conflicting/),
+          },
+          { name: "site", verdict: "ok", ageSeconds: 0 },
+        ]);
+        const after = await incidents();
+        const network = after.filter(
+          ({ subject }) => subject.kind === "network",
+        );
+        expect(network.map(({ id }) => id)).toEqual(before.map(({ id }) => id));
+        if (verdict === "blocked") expect(network[0]?.state).toBe("open");
+        expect(after).toContainEqual(
+          expect.objectContaining({
+            state: "open",
+            subject: expect.objectContaining({ kind: "measurement" }),
+          }),
+        );
+      } finally {
+        clock.mockRestore();
+        await collector.stop();
+        await storage.close();
+      }
+    },
+  );
+
+  it.each([
+    { path: "/nodes/hosts", invalid: { nodes: { ru: { location: null } } } },
+    {
+      path: "/check-tcp",
+      invalid: { request_id: "r", nodes: "fixture-private" },
+    },
+    { path: "/check-result/tcp", invalid: { error: "fixture-private" } },
+  ])(
+    "keeps the previous verdict when $path is malformed",
+    async ({ path, invalid }) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+      const storage = new SqliteStorage(":memory:");
+      const { requester } = checkHostFixture();
+      const before = collectorFor(storage, requester);
+      const after = collectorFor(storage, {
+        async getJson<T>(url: string): Promise<T> {
+          return new URL(url).pathname === path
+            ? (invalid as T)
+            : requester.getJson<T>(url);
+        },
+      });
+      try {
+        await storage.migrate();
+        await before.runNow().finished;
+        clock.mockReturnValue(1_800_000_020_000);
+        await after.runNow().finished;
+
+        const points = await storage.latest();
+        const [state] = buildNodeState({
+          nodes: after.nodes,
+          points,
+          now: Date.now() / 1000,
+        });
+        expect(state?.endpoints?.[0]).toMatchObject({
+          name: "vpn",
+          verdict: "ok",
+          ageSeconds: 20,
+          error: expect.stringMatching(/^bad_response:/),
+        });
+        const allFailed = path === "/nodes/hosts";
+        expect(state?.endpoints?.[1]).toMatchObject({
+          name: "site",
+          verdict: "ok",
+          ageSeconds: allFailed ? 20 : 0,
+        });
+        expect(
+          points.find(({ metric }) => metric === "reachability.up")?.ok,
+        ).toBe(!allFailed);
+        expect(JSON.stringify(points)).not.toContain("fixture-private");
+
+        const incidents = await storage.listIncidents({
+          from: 1_800_000_000,
+          to: 1_800_000_021,
+          limit: 10,
+        });
+        expect(incidents.map(({ subject }) => subject.kind)).toEqual(
+          allFailed ? ["measurement", "measurement"] : ["measurement"],
+        );
+      } finally {
+        clock.mockRestore();
+        await before.stop();
+        await after.stop();
+        await storage.close();
+      }
+    },
+  );
+
   it("makes no endpoint requests if no configured country has provider points", async () => {
     const requests: string[] = [];
     const storage = new SqliteStorage(":memory:");
