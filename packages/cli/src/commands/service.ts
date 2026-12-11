@@ -118,7 +118,7 @@ export async function apiListenerStatus(
       else
         reject(
           new UsageError(
-            `cannot check API port ${port} on ${bind}: ${error.message}`,
+            `cannot check API port ${port} on ${terminalText(bind)}: ${terminalText(error.message)}`,
           ),
         );
     });
@@ -294,14 +294,14 @@ export async function runServiceInstall(
 
   if (!existsSync(configPath)) {
     throw new UsageError(
-      `no config at ${configPath}: run \`ephor init\` here first`,
+      `no config at ${terminalText(configPath)}: run \`ephor init\` here first`,
     );
   }
   // The service has no shell: an EPHOR_TOKEN exported here never reaches it.
   const token = tokenPath(configPath);
   if (!existsSync(token)) {
     throw new UsageError(
-      `no token file at ${token}, and the service cannot see EPHOR_TOKEN: ` +
+      `no token file at ${terminalText(token)}, and the service cannot see EPHOR_TOKEN: ` +
         "run `ephor init` here to write one",
     );
   }
@@ -310,7 +310,8 @@ export async function runServiceInstall(
   refuseForeign(path);
 
   const configHash = contentHashOf(configPath);
-  if (configHash === null) throw new UsageError(`cannot read ${configPath}`);
+  if (configHash === null)
+    throw new UsageError(`cannot read ${terminalText(configPath)}`);
   const port = apiPortIn(configPath);
   const bind = apiBindIn(configPath);
   if (!(await tunnelAcceptsBind(bind)))
@@ -349,7 +350,7 @@ export async function runServiceInstall(
   }
   if ((await apiListenerStatus(port, bind, processDirectory)) === "occupied") {
     throw new UsageError(
-      `API port ${port} on ${bind} is already occupied by another or unverified listener; ` +
+      `API port ${port} on ${terminalText(bind)} is already occupied by another or unverified listener; ` +
         "free it before installing or restarting ephor.service",
     );
   }
@@ -358,41 +359,34 @@ export async function runServiceInstall(
   const log = logPath(manager);
   if (/\s/.test(log)) {
     throw new UsageError(
-      `the service's log would be ${log}: systemd takes no whitespace in that path`,
+      `the service's log would be ${terminalText(log)}: systemd takes no whitespace in that path`,
     );
   }
-  mkdirSync(dirname(log), { recursive: true, mode: 0o700 });
-  mkdirSync(dirname(path), { recursive: true });
-  requireUnchangedConfig(configPath, configHash);
-  writeFileSync(path, unitText({ ...options, configPath, logPath: log }), {
-    mode: 0o644,
+  runFileOperation(() => {
+    mkdirSync(dirname(log), { recursive: true, mode: 0o700 });
+    mkdirSync(dirname(path), { recursive: true });
   });
+  requireUnchangedConfig(configPath, configHash);
+  const unit = unitText({ ...options, configPath, logPath: log });
+  runFileOperation(() => writeFileSync(path, unit, { mode: 0o644 }));
 
-  for (const step of [
-    ["daemon-reload"],
-    ["enable", SERVICE],
-    ["restart", SERVICE],
-  ]) {
-    if (step[0] === "restart") requireUnchangedConfig(configPath, configHash);
+  for (const step of [["daemon-reload"], ["enable", SERVICE]]) {
     const result = await systemctl(...step);
-    if (result.code !== 0) {
-      throw new UsageError(
-        `systemctl --user ${step.join(" ")} failed: ${result.stderr.trim()}`,
-      );
-    }
+    if (result.code !== 0) throw new UsageError(systemctlFailure(step, result));
   }
 
-  if (!(await isServing(port))) {
-    const lines = existsSync(log)
-      ? readFileSync(log, "utf8").trimEnd().split("\n").slice(-15)
-      : [];
-    for (const line of lines) print(`  ${line}`);
-    throw new UsageError(
-      `${SERVICE} did not start: the last lines of ${log} are above`,
-    );
+  requireUnchangedConfig(configPath, configHash);
+  const restart = await systemctl("restart", SERVICE);
+  const failure =
+    restart.code === 0
+      ? await startupFailure(port)
+      : systemctlFailure(["restart", SERVICE], restart);
+  if (failure !== undefined) {
+    const report = printStartupLog(log, print);
+    throw new UsageError(`${SERVICE} did not start: ${failure}; ${report}`);
   }
 
-  print(`${path}: written`);
+  print(`${terminalText(path)}: written`);
   print(
     `ephor serve runs as a service, API on 127.0.0.1:${port}; restarted ` +
       "after a crash, started on boot",
@@ -410,10 +404,28 @@ export async function runServiceInstall(
   print("  to remove it:\n    ephor service uninstall");
 }
 
+function printStartupLog(log: string, print: ServiceOptions["print"]): string {
+  const path = terminalText(log);
+  let text: string;
+  try {
+    text = readFileSync(log, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+      return `${path} is missing`;
+    const detail = error instanceof Error ? error.message : String(error);
+    return `cannot read ${path}: ${terminalText(detail)}`;
+  }
+
+  if (text === "") return `${path} is empty`;
+  const lines = text.replace(/\n$/, "").split("\n").slice(-15);
+  for (const line of lines) print(`  ${terminalText(line)}`);
+  return `the last lines of ${path} are above`;
+}
+
 function requireUnchangedConfig(configPath: string, hash: string): void {
   if (contentHashOf(configPath) !== hash)
     throw new UsageError(
-      `${configPath} changed during service setup; retry with the intended config`,
+      `${terminalText(configPath)} changed during service setup; retry with the intended config`,
     );
 }
 
@@ -425,7 +437,7 @@ export async function runServiceUninstall(
 
   const path = unitPath(manager);
   if (!existsSync(path)) {
-    print(`no ${path}: no ephor service here, nothing to remove`);
+    print(`no ${terminalText(path)}: no ephor service here, nothing to remove`);
     return;
   }
   refuseForeign(path);
@@ -434,15 +446,17 @@ export async function runServiceUninstall(
   if (disabled.code !== 0) {
     throw new UsageError(
       `systemctl --user disable --now ${SERVICE} failed, nothing removed: ` +
-        disabled.stderr.trim(),
+        terminalText(disabled.stderr.trim()),
     );
   }
-  rmSync(path);
+  runFileOperation(() => rmSync(path));
   await systemctl("daemon-reload");
   // A unit that ended failed stays listed after its file is gone.
   await systemctl("reset-failed", SERVICE);
 
-  print(`${SERVICE} stopped and removed; its log stays: ${logPath(manager)}`);
+  print(
+    `${SERVICE} stopped and removed; its log stays: ${terminalText(logPath(manager))}`,
+  );
   print(
     "linger is left as it is: `loginctl disable-linger` if nothing else of " +
       "yours needs to run while you are logged out",
@@ -459,8 +473,8 @@ async function requireSystemd(): Promise<ManagerEnvironment> {
   const result = await systemctl("show-environment");
   if (result.code !== 0) {
     throw new UsageError(
-      `no systemd user manager for ${userInfo().username} here: ${
-        result.stderr.trim() || `exit code ${result.code}`
+      `no systemd user manager for ${terminalText(userInfo().username)} here: ${
+        terminalText(result.stderr.trim()) || `exit code ${result.code}`
       }`,
     );
   }
@@ -480,32 +494,48 @@ function parseEnvironment(entries: string[]): ManagerEnvironment {
 }
 
 function refuseForeign(path: string): void {
-  if (existsSync(path) && !readFileSync(path, "utf8").startsWith(MARK)) {
+  if (!existsSync(path)) return;
+  const unit = runFileOperation(() => readFileSync(path, "utf8"));
+  if (!unit.startsWith(MARK)) {
     throw new UsageError(
-      `${path} is not one ephor wrote: move it away to let ephor write its own`,
+      `${terminalText(path)} is not one ephor wrote: move it away to let ephor write its own`,
     );
+  }
+}
+
+function runFileOperation<T>(operation: () => T): T {
+  try {
+    return operation();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new UsageError(terminalText(detail));
   }
 }
 
 // Running is not serving: a bad config exits after a second or two. A
 // crash shows as a restart: measured, `restart` zeroes NRestarts.
-async function isServing(port: number): Promise<boolean> {
+async function startupFailure(port: number): Promise<string | undefined> {
   const deadline = Date.now() + START_WAIT_MS;
   while (Date.now() < deadline) {
-    const state = (await systemctl("is-active", SERVICE)).stdout.trim();
-    if (state === "failed" || state === "inactive") return false;
-    const restarts = await systemctl(
-      "show",
-      SERVICE,
-      "--property",
-      "NRestarts",
-      "--value",
-    );
-    if (Number(restarts.stdout.trim()) > 0) return false;
-    if (state === "active" && (await accepts(port))) return true;
+    const status = await systemctl("is-active", SERVICE);
+    const state = status.stdout.trim();
+    if (state === "failed" || state === "inactive")
+      return `service state is ${state}`;
+    // `is-active` also exits nonzero while a service is activating.
+    if (status.code !== 0 && state !== "activating")
+      return systemctlFailure(["is-active", SERVICE], status);
+    const args = ["show", SERVICE, "--property", "NRestarts", "--value"];
+    const restarts = await systemctl(...args);
+    if (restarts.code !== 0) return systemctlFailure(args, restarts);
+    const count = restarts.stdout.trim();
+    if (!/^\d+$/.test(count))
+      return "systemctl returned an invalid NRestarts value";
+    if (Number(count) > 0)
+      return "systemd restarted the service during startup";
+    if (state === "active" && (await accepts(port))) return undefined;
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  return false;
+  return `service and API on port ${port} were not ready within ${START_WAIT_MS / 1000} s`;
 }
 
 // Without linger a user's services stop with their last login and do not
@@ -533,6 +563,15 @@ async function lingerLine(): Promise<string> {
 
 function systemctl(...args: string[]) {
   return run("systemctl", ["--user", ...args]);
+}
+
+function systemctlFailure(
+  args: readonly string[],
+  result: { code: number; stderr: string },
+): string {
+  const detail =
+    terminalText(result.stderr).trim() || `exit code ${result.code}`;
+  return `systemctl --user ${args.join(" ")} failed: ${detail}`;
 }
 
 function run(
