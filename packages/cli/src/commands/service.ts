@@ -2,16 +2,25 @@ import { execFile } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, userInfo } from "node:os";
-import { dirname, posix, resolve } from "node:path";
+import { createServer } from "node:net";
+import { endianness, homedir, userInfo } from "node:os";
+import { dirname, join, posix, resolve } from "node:path";
 import { UsageError } from "../exit-code";
-import { tokenPath } from "../token";
-import { accepts } from "../tunnel";
-import { apiPortIn } from "./api-access";
+import { findToken, tokenPath } from "../token";
+import { accepts, INCOMPATIBLE_API_BIND, tunnelAcceptsBind } from "../tunnel";
+import {
+  apiBindIn,
+  apiPortIn,
+  contentHashOf,
+  type ServiceApiStatus,
+} from "./api-access";
 
 interface ServiceOptions {
   configPath: string;
@@ -24,6 +33,186 @@ interface ServiceOptions {
 const SERVICE = "ephor.service";
 const MARK = "# Written by `ephor service install`; rewritten when run again.";
 const START_WAIT_MS = 15_000;
+
+/** Attest the running service over SSH before a client sends its token. */
+export async function verifyServiceApi(
+  configPath: string,
+  port: number,
+  token: string | null,
+): Promise<ServiceApiStatus> {
+  const bind = apiBindIn(configPath);
+  if (!(await tunnelAcceptsBind(bind))) return "bind-incompatible";
+  if (process.platform !== "linux") return "service-unverified";
+  try {
+    const pid = await serviceMainPid();
+    if (pid === undefined) return "service-unverified";
+    if (pid === "0") {
+      return (await apiListenerStatus(port, bind)) === "occupied"
+        ? "listener-occupied"
+        : "service-unverified";
+    }
+
+    const processDirectory = `/proc/${pid}`;
+    const argv = readFileSync(`${processDirectory}/cmdline`, "utf8").split(
+      "\0",
+    );
+    const [, script, command, end] = argv;
+    if (command !== "serve" || end !== "" || argv.length !== 4)
+      return "service-unverified";
+    const environment = serviceEnvironment(processDirectory);
+    if (
+      !matchesServiceConfig(processDirectory, environment, resolve(configPath))
+    )
+      return "config-conflict";
+    // Drop-ins can give the service a different view of the same file.
+    const serviceToken = findToken({
+      configPath: join(processDirectory, "root", resolve(configPath)),
+      environment: { EPHOR_TOKEN: environment.get("EPHOR_TOKEN") },
+    });
+    if (token === null || token !== serviceToken?.token)
+      return "token-conflict";
+    const listener = await apiListenerStatus(port, bind, processDirectory);
+    if (listener === "occupied") return "listener-occupied";
+    // Detect conflicts even when a service still runs an older Node/Ephor.
+    const scriptPath = process.argv[1];
+    if (
+      scriptPath === undefined ||
+      script !== realpathSync(scriptPath) ||
+      readlinkSync(`${processDirectory}/exe`) !== realpathSync(process.execPath)
+    )
+      return "service-unverified";
+    return listener === "owned" ? "verified" : "listener-unverified";
+  } catch {
+    return "service-unverified";
+  }
+}
+
+export async function apiListenerStatus(
+  port: number,
+  bind: string,
+  processDirectory?: string,
+): Promise<"free" | "owned" | "occupied"> {
+  if (await accepts(port)) {
+    try {
+      if (
+        processDirectory !== undefined &&
+        readlinkSync(`${processDirectory}/ns/net`) ===
+          readlinkSync("/proc/self/ns/net") &&
+        ownsApiListener(processDirectory, port, bind)
+      ) {
+        return "owned";
+      }
+    } catch {
+      // A reachable listener whose ownership cannot be read is occupied.
+    }
+    return "occupied";
+  }
+
+  // A wildcard bind can conflict with a listener on another interface.
+  return new Promise((resolve, reject) => {
+    const server = createServer((socket) => socket.destroy());
+    server.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "EADDRINUSE") resolve("occupied");
+      else
+        reject(
+          new UsageError(
+            `cannot check API port ${port} on ${bind}: ${error.message}`,
+          ),
+        );
+    });
+    server.listen({ host: bind, port, exclusive: true }, () => {
+      server.close((error) => {
+        if (error) reject(error);
+        else resolve("free");
+      });
+    });
+  });
+}
+
+async function serviceMainPid(): Promise<string | undefined> {
+  const result = await systemctl(
+    "show",
+    SERVICE,
+    "--property=MainPID",
+    "--value",
+  );
+  const pid = result.stdout.trim();
+  return result.code === 0 && /^(?:0|[1-9]\d*)$/.test(pid) ? pid : undefined;
+}
+
+function serviceEnvironment(processDirectory: string): ManagerEnvironment {
+  return parseEnvironment(
+    readFileSync(`${processDirectory}/environ`, "utf8").split("\0"),
+  );
+}
+
+function matchesServiceConfig(
+  processDirectory: string,
+  environment: ManagerEnvironment,
+  configPath: string,
+): boolean {
+  const hash = contentHashOf(configPath);
+  return (
+    environment.get("EPHOR_CONFIG") === configPath &&
+    hash !== null &&
+    contentHashOf(join(processDirectory, "root", configPath)) === hash
+  );
+}
+
+// /proc/PID/net reports the network namespace. An inode in the process's
+// own fd directory ties a listening socket to this process.
+export function ownsApiListener(
+  processDirectory: string,
+  port: number,
+  bind = "127.0.0.1",
+): boolean {
+  const portHex = port.toString(16).padStart(4, "0").toUpperCase();
+  // Linux prints each 32-bit address word in native byte order.
+  const littleEndian = endianness() === "LE";
+  const addresses = new Set([
+    `${littleEndian ? "0100007F" : "7F000001"}:${portHex}`,
+    `00000000:${portHex}`,
+    `00000000000000000000000000000000:${portHex}`,
+    `${littleEndian ? "0000000000000000FFFF00000100007F" : "00000000000000000000FFFF7F000001"}:${portHex}`,
+  ]);
+  const listeners = ["tcp", "tcp6"].flatMap((table) => {
+    const path = `${processDirectory}/net/${table}`;
+    if (table === "tcp6" && !existsSync(path)) return [];
+    return readFileSync(path, "utf8")
+      .split("\n")
+      .flatMap((line) => {
+        const [, address, , state, , , , , , inode] = line.trim().split(/\s+/);
+        // A rebind can cover more addresses than the old loopback socket.
+        // Only assume that stopping this process frees the wider binding
+        // if there are no other listeners on the shared port.
+        const couldConflict =
+          address !== undefined &&
+          (bind === "127.0.0.1"
+            ? addresses.has(address)
+            : address.endsWith(`:${portHex}`));
+        return couldConflict && state === "0A" && inode !== undefined
+          ? [inode]
+          : [];
+      });
+  });
+  if (listeners.length === 0) return false;
+  const descriptors = new Set(
+    readdirSync(`${processDirectory}/fd`).flatMap((fd) => {
+      try {
+        return [readlinkSync(`${processDirectory}/fd/${fd}`)];
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          "code" in error &&
+          error.code === "ENOENT"
+        )
+          return [];
+        throw error;
+      }
+    }),
+  );
+  return listeners.every((inode) => descriptors.has(`socket:[${inode}]`));
+}
 
 /**
  * `serve` as a user service: started at boot and after a crash, with no
@@ -118,12 +307,48 @@ export async function runServiceInstall(
   const path = unitPath(manager);
   refuseForeign(path);
 
+  const configHash = contentHashOf(configPath);
+  if (configHash === null) throw new UsageError(`cannot read ${configPath}`);
   const port = apiPortIn(configPath);
+  const bind = apiBindIn(configPath);
+  if (!(await tunnelAcceptsBind(bind)))
+    throw new UsageError(INCOMPATIBLE_API_BIND);
   const wasActive = (await systemctl("is-active", SERVICE)).stdout.trim();
-  if (wasActive !== "active" && (await accepts(port))) {
+  let processDirectory: string | undefined;
+  if (
+    ["active", "activating", "reloading", "deactivating"].includes(wasActive)
+  ) {
+    const pid = await serviceMainPid();
+    if (pid !== undefined && pid !== "0") processDirectory = `/proc/${pid}`;
+    let hasSameConfig = false;
+    try {
+      if (processDirectory !== undefined) {
+        const argv = readFileSync(`${processDirectory}/cmdline`, "utf8").split(
+          "\0",
+        );
+        hasSameConfig =
+          argv.length === 4 &&
+          argv[2] === "serve" &&
+          argv[3] === "" &&
+          matchesServiceConfig(
+            processDirectory,
+            serviceEnvironment(processDirectory),
+            configPath,
+          );
+      }
+    } catch {
+      // Do not replace an active service when its config cannot be read.
+    }
+    if (!hasSameConfig) {
+      throw new UsageError(
+        "the active ephor.service uses a different or unknown EPHOR_CONFIG: use its config or stop it before reinstalling",
+      );
+    }
+  }
+  if ((await apiListenerStatus(port, bind, processDirectory)) === "occupied") {
     throw new UsageError(
-      `something already listens on 127.0.0.1:${port}: an \`ephor serve\` ` +
-        "started by hand? Stop it first, the service starts its own",
+      `API port ${port} on ${bind} is already occupied by another or unverified listener; ` +
+        "free it before installing or restarting ephor.service",
     );
   }
 
@@ -136,6 +361,7 @@ export async function runServiceInstall(
   }
   mkdirSync(dirname(log), { recursive: true, mode: 0o700 });
   mkdirSync(dirname(path), { recursive: true });
+  requireUnchangedConfig(configPath, configHash);
   writeFileSync(path, unitText({ ...options, configPath, logPath: log }), {
     mode: 0o644,
   });
@@ -145,6 +371,7 @@ export async function runServiceInstall(
     ["enable", SERVICE],
     ["restart", SERVICE],
   ]) {
+    if (step[0] === "restart") requireUnchangedConfig(configPath, configHash);
     const result = await systemctl(...step);
     if (result.code !== 0) {
       throw new UsageError(
@@ -176,6 +403,13 @@ export async function runServiceInstall(
     "  stop it            systemctl --user stop ephor   (until the next boot)",
   );
   print("  remove it          ephor service uninstall");
+}
+
+function requireUnchangedConfig(configPath: string, hash: string): void {
+  if (contentHashOf(configPath) !== hash)
+    throw new UsageError(
+      `${configPath} changed during service setup; retry with the intended config`,
+    );
 }
 
 export async function runServiceUninstall(
@@ -226,9 +460,12 @@ async function requireSystemd(): Promise<ManagerEnvironment> {
     );
   }
 
+  return parseEnvironment(result.stdout.split("\n"));
+}
+
+function parseEnvironment(entries: string[]): ManagerEnvironment {
   return new Map(
-    result.stdout
-      .split("\n")
+    entries
       .filter((line) => line.includes("="))
       .map((line) => {
         const at = line.indexOf("=");

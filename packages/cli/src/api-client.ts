@@ -435,7 +435,7 @@ export class ApiClient {
   }
 }
 
-function redactToken(message: string, token: string): string {
+export function redactToken(message: string, token: string): string {
   const secret = token.trim();
   return secret === "" ? message : message.replaceAll(secret, "[redacted]");
 }

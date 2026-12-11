@@ -2,13 +2,34 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { DEFAULT_API_PORT } from "@ephorate/core";
 import { parse } from "yaml";
+import { z } from "zod";
 import { findToken } from "../token";
+import { accepts } from "../tunnel";
 import { VERSION } from "../version";
+
+export const ServiceApiStatusSchema = z.enum([
+  "verified",
+  "bind-incompatible",
+  "config-conflict",
+  "token-conflict",
+  "listener-occupied",
+  "listener-unverified",
+  "service-unverified",
+]);
+export type ServiceApiStatus = z.infer<typeof ServiceApiStatusSchema>;
 
 interface ApiAccessOptions {
   configPath: string;
   environment: Readonly<Record<string, string | undefined>>;
   print: (line: string) => void;
+  checkListener?: boolean | undefined;
+  verifyService?:
+    | ((
+        configPath: string,
+        port: number,
+        token: string | null,
+      ) => Promise<ServiceApiStatus>)
+    | undefined;
 }
 
 /**
@@ -17,18 +38,33 @@ interface ApiAccessOptions {
  * from and how many nodes it lists, and this ephor's version, by this
  * machine's own rules. Run over ssh, never typed.
  */
-export function runApiAccess(options: ApiAccessOptions): void {
+export async function runApiAccess(options: ApiAccessOptions): Promise<void> {
   const { configPath, environment } = options;
-  const found = findToken({ environment, configPath });
+  const token = findToken({ environment, configPath })?.token ?? null;
+  const apiPort = apiPortIn(configPath);
+  const configHash = contentHashOf(configPath);
+  const service = await options.verifyService?.(configPath, apiPort, token);
+  // TCP alone does not identify who would receive the client's token.
+  const apiOccupied =
+    service === undefined &&
+    configHash !== null &&
+    (token === null || options.checkListener) &&
+    Number.isInteger(apiPort) &&
+    apiPort >= 1 &&
+    apiPort <= 65535
+      ? await accepts(apiPort)
+      : false;
 
   options.print(
     JSON.stringify({
-      token: found?.token ?? null,
-      apiPort: apiPortIn(configPath),
+      token,
+      apiPort,
       configPath,
       nodes: nodeCountIn(configPath),
-      configHash: contentHashOf(configPath),
+      configHash,
       version: VERSION,
+      ...(apiOccupied ? { apiOccupied } : {}),
+      ...(service === undefined ? {} : { service }),
     }),
   );
 }
@@ -39,6 +75,12 @@ export function apiPortIn(configPath: string): number {
   const port = (writtenConfig(configPath) as { api?: { port?: unknown } })?.api
     ?.port;
   return typeof port === "number" ? port : DEFAULT_API_PORT;
+}
+
+export function apiBindIn(configPath: string): string {
+  const bind = (writtenConfig(configPath) as { api?: { bind?: unknown } })?.api
+    ?.bind;
+  return typeof bind === "string" ? bind : "127.0.0.1";
 }
 
 /**

@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { UsageError } from "../exit-code";
-import { openTunnel, type Tunnel } from "../tunnel";
+import { openTunnel, type Tunnel, tunnelAcceptsBind } from "../tunnel";
 import { fakeSshDirectory, fakeSshRunning } from "./fake-ssh";
 import { closed } from "./test-server";
 
@@ -86,4 +86,20 @@ describe("openTunnel", () => {
       "cannot run ssh to reach bastion: spawn /nonexistent/ssh ENOENT",
     );
   });
+});
+
+describe("API bind compatibility with the tunnel", () => {
+  it.each(["127.0.0.1", "0.0.0.0"])(
+    "accepts IPv4 loopback via %s",
+    async (bind) => {
+      await expect(tunnelAcceptsBind(bind)).resolves.toBe(true);
+    },
+  );
+
+  it.each(["::1", "0:0:0:0:0:0:0:1", "127.0.0.2"])(
+    "rejects a listener bound only to %s",
+    async (bind) => {
+      await expect(tunnelAcceptsBind(bind)).resolves.toBe(false);
+    },
+  );
 });

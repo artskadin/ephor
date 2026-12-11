@@ -20,6 +20,10 @@ if (process.env.FAKE_SSH_LOG) {
         !["ephor api-access", "ephor init", "ephor --version"].includes(
           command,
         ) &&
+        !command.startsWith("ephor init --config ") &&
+        !command.startsWith("ephor api-access --config ") &&
+        !command.startsWith("ephor api-access --running-service --config ") &&
+        !command.startsWith("ephor api-access --check-listener --config ") &&
         !command.startsWith("ephor config explain ") &&
         !command.startsWith("ephor service install") &&
         !command.startsWith("sh -c 'set -e\nfile=")))
@@ -50,6 +54,9 @@ if (!args.includes("-L")) {
       ...process.env,
       ...(process.env.FAKE_REMOTE_CONFIG
         ? { EPHOR_CONFIG: process.env.FAKE_REMOTE_CONFIG }
+        : {}),
+      ...(process.env.FAKE_REMOTE_TOKEN
+        ? { EPHOR_TOKEN: process.env.FAKE_REMOTE_TOKEN }
         : {}),
     },
   });

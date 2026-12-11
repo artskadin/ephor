@@ -3,10 +3,9 @@ import { dirname } from "node:path";
 import { DEFAULT_API_PORT } from "@ephorate/core";
 import { stringify } from "yaml";
 import { z } from "zod";
-import { ApiError } from "../api-client";
+import { redactToken } from "../api-client";
 import { cliFilePath, readCliFile } from "../cli-file";
 import { UsageError } from "../exit-code";
-import { RemoteCollector } from "../remote-collector";
 import {
   BASHRC_FIRST_LINE,
   notOnPathMessage,
@@ -19,16 +18,21 @@ import {
   versionWarning,
 } from "../remote-version";
 import { terminalText } from "../render/journal-text";
-import { lastLine, openTunnel } from "../tunnel";
-import { contentHashOf, nodeCountIn } from "./api-access";
+import { INCOMPATIBLE_API_BIND, lastLine, TUNNEL_LOOPBACK } from "../tunnel";
+import {
+  contentHashOf,
+  nodeCountIn,
+  ServiceApiStatusSchema,
+} from "./api-access";
 
 interface InitRemoteOptions {
   /** The ssh alias, or `user@host`, of the machine running `ephor serve`. */
   remote: string;
   /** The config path here: `cli.yaml` goes beside it. */
   configPath: string;
-  /** Said when set: it wins over the `cli.yaml` written here. */
+  /** Local overrides take precedence over cli.yaml in normal commands. */
   environmentToken: string | undefined;
+  environmentApiUrl?: string | undefined;
   print: (line: string) => void;
   /** `ssh`; a test puts its own in place. */
   ssh?: string | undefined;
@@ -42,6 +46,8 @@ const AccessSchema = z
     nodes: z.number().int().min(0).nullable(),
     configHash: z.string().nullable(),
     version: z.string().min(1),
+    apiOccupied: z.boolean().optional(),
+    service: ServiceApiStatusSchema.optional(),
   })
   .strict();
 type RemoteAccess = z.infer<typeof AccessSchema>;
@@ -66,34 +72,37 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
     );
   }
 
-  let access = await askForAccess(options);
-  const versionThere = versionIn(access.version);
+  const initialAccess = await askForAccess(options);
+  const versionThere = versionIn(initialAccess.version);
   const versions =
     versionThere === undefined
       ? undefined
       : versionWarning(remote, versionThere);
   if (versions !== undefined) print(versions);
-  if (access.token === null && (await isServedThere(options, access.apiPort))) {
+  const copied = await copyConfigIfMissing(options, initialAccess);
+  if (!copied && initialAccess.token === null && initialAccess.apiOccupied) {
     throw new UsageError(
-      `${remote} has no token beside ${access.configPath}, yet an \`ephor ` +
-        `serve\` answers on its port ${access.apiPort}: it runs with another ` +
-        `config (a unit's EPHOR_CONFIG?). On ${remote}, export ` +
+      `${remote} has no API token beside ${initialAccess.configPath}, and port ` +
+        `${initialAccess.apiPort} already has a listener. Check what runs there. ` +
+        `If it is \`ephor serve\` with another config, on ${remote} export ` +
         `EPHOR_CONFIG=<its path> ${BASHRC_FIRST_LINE}; then run this again`,
     );
   }
 
-  const copied = await copyConfigIfMissing(options, access);
-
   // Its own lines say what it made and what it kept; its advice is for
   // someone typing there.
-  const prepared = await runThere(options, "ephor init");
+  const prepared = await runThere(
+    options,
+    `ephor init --config ${quoteForShell(initialAccess.configPath)}`,
+  );
   for (const line of prepared.split("\n")) {
     if (line.startsWith("created ") || line.startsWith("kept ")) {
       print(`${remote}: ${line}`);
     }
   }
-  if (copied || access.token === null || access.configHash === null)
-    access = await askForAccess(options);
+  const access = await askForAccess(options, {
+    configPath: initialAccess.configPath,
+  });
   const token = access.token;
   if (token === null) {
     throw new UsageError(
@@ -101,24 +110,74 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
     );
   }
 
+  if (options.environmentApiUrl) {
+    throw unfinishedSetup(remote, [
+      "unset the local EPHOR_API_URL: it overrides the connection in cli.yaml",
+    ]);
+  }
+  if (options.environmentToken && options.environmentToken !== token) {
+    throw unfinishedSetup(remote, [
+      "the local EPHOR_TOKEN overrides cli.yaml and differs from the remote token; unset it and retry",
+    ]);
+  }
+
   print("SSH access to monitored nodes was not changed.");
-  const unfinished: string[] = [];
   if (access.nodes === 0 || access.nodes === null) {
-    unfinished.push(
+    throw unfinishedSetup(remote, [
       access.nodes === 0
         ? `no nodes in ${remote}:${access.configPath}: list yours there ` +
-            `(ssh ${remote}, edit it)`
+          `(ssh ${remote}, edit it)`
         : `${remote}:${access.configPath} has invalid YAML or a malformed nodes list: fix it there`,
+    ]);
+  }
+  if (!copied)
+    await runThere(
+      options,
+      `ephor config explain --config ${quoteForShell(access.configPath)} > /dev/null`,
+      true,
     );
+  const serviceBefore = await askForAccess(options, {
+    configPath: access.configPath,
+    verifyService: true,
+  });
+  if (
+    serviceBefore.service === "bind-incompatible" ||
+    serviceBefore.service === "config-conflict" ||
+    serviceBefore.service === "token-conflict" ||
+    serviceBefore.service === "listener-occupied" ||
+    serviceBefore.service === undefined
+  )
+    requireVerifiedService(remote, access, serviceBefore);
+  requireSameSettings(remote, access, serviceBefore);
+  const service = await installService(options, access);
+  if (service.kind === "failed")
+    throw unfinishedSetup(remote, [service.reason]);
+  let collectorStatus: string;
+  if (service.kind === "installed") {
+    const verified = await askForAccess(options, {
+      configPath: access.configPath,
+      verifyService: true,
+    });
+    requireVerifiedService(remote, access, verified);
+    for (const line of service.lines) print(line);
+    collectorStatus = `verified the service's API listener at ${remote}:${TUNNEL_LOOPBACK}:${access.apiPort}. Run \`ephor status\` to check API login over SSH.`;
   } else {
-    if (!copied)
-      await runThere(
-        options,
-        `ephor config explain --config ${quoteForShell(access.configPath)} > /dev/null`,
-        true,
-      );
-    const service = await installService(options, access);
-    if (service !== undefined) throw unfinishedSetup(remote, [service]);
+    const manualAccess = await askForAccess(options, {
+      configPath: access.configPath,
+      checkListener: true,
+    });
+    requireSameSettings(remote, access, manualAccess);
+    if (
+      manualAccess.apiOccupied &&
+      (existing === undefined ||
+        existing.apiPort !== access.apiPort ||
+        existing.token !== token)
+    ) {
+      throw unfinishedSetup(remote, [
+        `port ${access.apiPort} already has a listener on ${remote}; cannot verify it without a managed service`,
+      ]);
+    }
+    collectorStatus = `API connection on ${remote} not verified: start or check \`ephor serve\` there`;
   }
 
   if (
@@ -153,8 +212,46 @@ export async function runInitRemote(options: InitRemoteOptions): Promise<void> {
     print("note: EPHOR_TOKEN is set in this shell and wins over cli.yaml");
   }
 
-  if (unfinished.length > 0) throw unfinishedSetup(remote, unfinished);
-  print(await collectorAnswer(options, { ...access, token }));
+  print(collectorStatus);
+}
+
+function requireVerifiedService(
+  remote: string,
+  access: RemoteAccess,
+  verified: RemoteAccess,
+): void {
+  const problems = {
+    "bind-incompatible": INCOMPATIBLE_API_BIND,
+    "config-conflict": "the running service uses a different EPHOR_CONFIG",
+    "token-conflict":
+      "the running service's token differs from the SSH shell's token; check the service's EPHOR_TOKEN and the token file",
+    "listener-occupied": `API port ${verified.apiPort} is already occupied by another or unverified listener; free it before restarting ephor.service`,
+    "listener-unverified": `could not verify that ephor.service owns the API listener on port ${verified.apiPort}`,
+    "service-unverified": "could not verify the running ephor.service process",
+  };
+  if (verified.service !== "verified") {
+    throw unfinishedSetup(remote, [
+      problems[verified.service ?? "service-unverified"],
+    ]);
+  }
+  requireSameSettings(remote, access, verified);
+}
+
+function requireSameSettings(
+  remote: string,
+  before: RemoteAccess,
+  after: RemoteAccess,
+): void {
+  if (
+    before.configPath !== after.configPath ||
+    before.configHash !== after.configHash ||
+    before.apiPort !== after.apiPort ||
+    before.token !== after.token
+  ) {
+    throw unfinishedSetup(remote, [
+      "the collector's config, API port or token changed during service setup",
+    ]);
+  }
 }
 
 function unfinishedSetup(remote: string, problems: string[]): UsageError {
@@ -167,15 +264,15 @@ function unfinishedSetup(remote: string, problems: string[]): UsageError {
   );
 }
 
-/**
- * `serve` there as a service, restarted so it reads a config just copied.
- * No systemd there (a container, another init) is no failure: the user
- * keeps it running their way. `undefined` when nothing is left undone.
- */
+type ServiceInstall =
+  | { kind: "installed"; lines: string[] }
+  | { kind: "unmanaged" }
+  | { kind: "failed"; reason: string };
+
 async function installService(
   options: InitRemoteOptions,
   access: RemoteAccess,
-): Promise<string | undefined> {
+): Promise<ServiceInstall> {
   const { remote, print } = options;
   const result = await runOverSsh({
     remote,
@@ -184,10 +281,13 @@ async function installService(
     timeoutMs: SERVICE_TIMEOUT_MS,
     ssh: options.ssh,
   });
-  for (const line of result.stdout.trimEnd().split("\n")) {
-    if (line.trim() !== "") print(`${remote}: ${line}`);
-  }
-  if (result.code === 0) return undefined;
+  const lines = result.stdout
+    .trimEnd()
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => `${remote}: ${redactToken(line, access.token ?? "")}`);
+  if (result.code === 0) return { kind: "installed", lines };
+  for (const line of lines) print(line);
 
   const said = lastLine(result.stderr) ?? `exit code ${result.code}`;
   if (
@@ -198,23 +298,35 @@ async function installService(
       `${remote}: automatic startup not configured (no systemd user service). ` +
         "Start or keep `ephor serve` running there with your process manager.",
     );
-    return undefined;
+    return { kind: "unmanaged" };
   }
   // The whole of stderr: commander's "(Did you mean …?)" comes last.
   if (result.stderr.includes("unknown command 'service'")) {
     print(
       await olderEphorMessage(remote, options.ssh, versionIn(access.version)),
     );
-    return `ephor here and on ${remote} do not fit: the update above`;
+    return {
+      kind: "failed",
+      reason: `ephor here and on ${remote} do not fit: the update above`,
+    };
   }
   if (result.timedOut) {
-    return `no answer from \`ephor service install\` on ${remote} within ${SERVICE_TIMEOUT_MS / 1000} s`;
+    return {
+      kind: "failed",
+      reason: `no answer from \`ephor service install\` on ${remote} within ${SERVICE_TIMEOUT_MS / 1000} s`,
+    };
   }
   if (result.code === 255) {
-    return `lost the ssh link to ${remote} during \`ephor service install\``;
+    return {
+      kind: "failed",
+      reason: `lost the ssh link to ${remote} during \`ephor service install\``,
+    };
   }
-  print(`${remote}: ${said}`);
-  return `ephor serve does not run as a service on ${remote}`;
+  print(`${remote}: ${redactToken(said, access.token ?? "")}`);
+  return {
+    kind: "failed",
+    reason: `ephor serve does not run as a service on ${remote}`,
+  };
 }
 
 /**
@@ -326,8 +438,18 @@ function nodesText(count: number): string {
   return count === 1 ? "1 node" : `${count} nodes`;
 }
 
-async function askForAccess(options: InitRemoteOptions): Promise<RemoteAccess> {
-  const command = "ephor api-access";
+async function askForAccess(
+  options: InitRemoteOptions,
+  request?: {
+    configPath: string;
+    verifyService?: boolean;
+    checkListener?: boolean;
+  },
+): Promise<RemoteAccess> {
+  const command =
+    request === undefined
+      ? "ephor api-access"
+      : `ephor api-access${request.verifyService ? " --running-service" : ""}${request.checkListener ? " --check-listener" : ""} --config ${quoteForShell(request.configPath)}`;
   const stdout = await runThere(options, command);
 
   try {
@@ -353,7 +475,12 @@ async function runThere(
   });
   if (result.code === 0) return result.stdout;
 
-  const said = lastLine(result.stderr) ?? `exit code ${result.code}`;
+  const isApiAccess = command.startsWith("ephor api-access");
+  const reported = lastLine(result.stderr);
+  const said =
+    reported !== undefined && !isApiAccess
+      ? reported
+      : `exit code ${result.code}`;
 
   if (result.timedOut) {
     throw new UsageError(
@@ -367,74 +494,23 @@ async function runThere(
   if (result.code === 127) {
     throw new UsageError(notOnPathMessage(remote, said));
   }
-  if (result.stderr.includes(`unknown command '${command.split(" ")[1]}'`)) {
+  if (
+    result.stderr.includes(`unknown command '${command.split(" ")[1]}'`) ||
+    (isApiAccess &&
+      result.stderr.includes("unknown option '--running-service'"))
+  ) {
     throw new UsageError(await olderEphorMessage(remote, options.ssh));
   }
   if (showConfigIssues)
     throw new UsageError(
       `invalid config on ${remote}${configDiagnostics(result.stderr, result.code)}`,
     );
+  if (isApiAccess) {
+    throw new UsageError(
+      `could not read API settings on ${remote} (exit code ${result.code})`,
+    );
+  }
   throw new UsageError(`on ${remote}: ${said}`);
-}
-
-/** One line on whether the collector there answers; never a failure. */
-async function collectorAnswer(
-  options: InitRemoteOptions,
-  access: { apiPort: number; token: string },
-): Promise<string> {
-  const collector = collectorThere(options, access);
-
-  try {
-    const state = await collector.state();
-    return `the collector on ${options.remote} answers: ${nodesText(state.nodes.length)}`;
-  } catch (error) {
-    if (
-      error instanceof ApiError &&
-      (error.failure === "unauthorized" || error.failure === "rejected")
-    )
-      return error.message;
-    if (error instanceof ApiError && error.failure === "refused") {
-      return `no \`ephor serve\` on ${options.remote} answers yet: \`ephor serve\` there, or \`ephor service install\` where systemd is`;
-    }
-    if (error instanceof ApiError && error.failure === "incompatible") {
-      return `the collector on ${options.remote} answers, but this ephor cannot read it: ${error.message}`;
-    }
-    return `the collector on ${options.remote} did not answer yet: ${
-      error instanceof Error ? error.message : String(error)
-    }`;
-  } finally {
-    collector.close();
-  }
-}
-
-// Measured: an ephor serve answers a wrong token 401. A serve there that
-// this machine's rules cannot find runs on another config.
-async function isServedThere(
-  options: InitRemoteOptions,
-  apiPort: number,
-): Promise<boolean> {
-  const collector = collectorThere(options, { apiPort, token: "none" });
-  try {
-    await collector.state();
-    return true;
-  } catch (error) {
-    return error instanceof ApiError && error.failure === "unauthorized";
-  } finally {
-    collector.close();
-  }
-}
-
-function collectorThere(
-  options: InitRemoteOptions,
-  access: { apiPort: number; token: string },
-): RemoteCollector {
-  return new RemoteCollector({
-    remote: options.remote,
-    remotePort: access.apiPort,
-    token: access.token,
-    tokenSource: cliFilePath(options.configPath),
-    open: (tunnel) => openTunnel({ ...tunnel, command: options.ssh }),
-  });
 }
 
 /** A file that will not parse is in the way, not a reason to stop blind. */

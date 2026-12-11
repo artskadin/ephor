@@ -93,6 +93,7 @@ program
         remote: options.remote,
         configPath,
         environmentToken: process.env.EPHOR_TOKEN,
+        environmentApiUrl: process.env.EPHOR_API_URL,
         print,
       });
       return;
@@ -111,15 +112,33 @@ program
 program
   .command("api-access", { hidden: true })
   .option(...CONFIG_OPTION)
-  .action(async (options: { config?: string }) => {
-    const { runApiAccess } = await import("./commands/api-access");
+  .option(
+    "--running-service",
+    "verify the running systemd service before using its API",
+  )
+  .option(
+    "--check-listener",
+    "check whether the loopback API port has a listener",
+  )
+  .action(
+    async (options: {
+      config?: string;
+      runningService?: boolean;
+      checkListener?: boolean;
+    }) => {
+      const { runApiAccess } = await import("./commands/api-access");
 
-    runApiAccess({
-      configPath: resolveConfigPath({ flag: options.config }),
-      environment: process.env,
-      print: (line) => void process.stdout.write(`${line}\n`),
-    });
-  });
+      await runApiAccess({
+        checkListener: options.checkListener,
+        verifyService: options.runningService
+          ? (await import("./commands/service")).verifyServiceApi
+          : undefined,
+        configPath: resolveConfigPath({ flag: options.config }),
+        environment: process.env,
+        print: (line) => void process.stdout.write(`${line}\n`),
+      });
+    },
+  );
 
 const config = program
   .command("config")

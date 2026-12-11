@@ -340,22 +340,27 @@ system metrics.
    Ephor keeps it, including an empty template. Edit that file on the
    bastion; running `init --remote` again doesn't sync changes.
 
-   It also creates a local `cli.yaml` with the bastion alias and its
-   API token. Clients now use an SSH tunnel to reach the loopback API;
+   Once the remote config lists nodes, the installer can save a local
+   `cli.yaml` with the bastion alias and API token. Clients use an SSH
+   tunnel to reach the loopback API;
    there's no need to open the API port on the bastion. The bastion's
    SSH server must allow TCP forwarding for the tunnel (and for
-   `ProxyJump` if you use it). The updated installer reads the API port
-   after copying the config. With older releases, rerun
-   `ephor init --remote bastion` if the copied YAML changed `api.port`;
-   it keeps the populated remote YAML and refreshes the saved port.
+   `ProxyJump` if you use it). The installer reads the API port after
+   preparing the config. With systemd, it checks the running service's
+   config, token source and ownership of the API listener over SSH. A
+   failed check keeps any existing `cli.yaml`. The installer does not
+   send the token over HTTP; `ephor status` checks API login explicitly.
+   The tunnel reaches `127.0.0.1` on the bastion; an IPv6-only `api.bind`
+   such as `::1` is rejected before restarting the service.
 
 ### C. Confirm the move
 
 **On a systemd bastion**, `systemctl --user status ephor` should show an
 active service. Check the `linger` result printed by the installer:
 without it, the service may stop at logout or fail to start at boot.
-If you don't have a systemd user manager, start `ephor serve` with your
-own process manager once the config has been copied.
+If you don't have a systemd user manager, the installer prepares the
+client without an API check. Start `ephor serve` with your own process
+manager once the config has been copied.
 
 **On your computer**, inspect the copied YAML, take one measurement, then
 reopen `watch`:

@@ -1,6 +1,11 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { connect, createServer } from "node:net";
+import { randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { connect, createServer, type Socket } from "node:net";
 import { UsageError } from "./exit-code";
+
+export const TUNNEL_LOOPBACK = "127.0.0.1";
+export const INCOMPATIBLE_API_BIND = `api.bind must accept connections to ${TUNNEL_LOOPBACK} for SSH tunneling; use api.bind: ${TUNNEL_LOOPBACK}`;
 
 interface TunnelOptions {
   /** The ssh alias, or `user@host`, of the machine `ephor serve` runs on. */
@@ -71,7 +76,7 @@ async function openOnce(
       "-o",
       "ServerAliveCountMax=2",
       "-L",
-      `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`,
+      `${TUNNEL_LOOPBACK}:${localPort}:${TUNNEL_LOOPBACK}:${remotePort}`,
       // `remote: -oProxyCommand=…` in cli.yaml is a host name, no option.
       "--",
       remote,
@@ -136,12 +141,83 @@ function stop(child: ChildProcess): void {
 
 export function accepts(port: number): Promise<boolean> {
   return new Promise((resolve) => {
-    const socket = connect(port, "127.0.0.1");
+    const socket = connect(port, TUNNEL_LOOPBACK);
     socket.once("connect", () => {
       socket.destroy();
       resolve(true);
     });
     socket.once("error", () => resolve(false));
+  });
+}
+
+export async function tunnelAcceptsBind(bind: string): Promise<boolean> {
+  if (bind === TUNNEL_LOOPBACK) return true;
+  const primary = await probeApiBind(bind);
+  if (primary === "reachable") return true;
+  if (bind !== "localhost" || primary !== "bound") return false;
+
+  // Fastify tries the additional localhost addresses only after the
+  // primary bind succeeds.
+  const addresses = await lookup(bind, { all: true }).catch(() => []);
+  for (const { address } of addresses) {
+    if ((await probeApiBind(address)) === "reachable") return true;
+  }
+  return false;
+}
+
+async function probeApiBind(
+  bind: string,
+): Promise<"failed" | "bound" | "reachable"> {
+  const proof = randomUUID();
+  const peers = new Set<Socket>();
+  const server = createServer((socket) => {
+    peers.add(socket);
+    socket.once("close", () => peers.delete(socket));
+    socket.once("error", () => socket.destroy());
+    socket.end(proof);
+  });
+  try {
+    // Probe reachability without touching the service's current or new port.
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, bind, resolve);
+    });
+    const address = server.address();
+    if (address === null || typeof address === "string") return "failed";
+    return (await readsBindProof(address.port, proof)) ? "reachable" : "bound";
+  } catch {
+    return "failed";
+  } finally {
+    if (server.listening) {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        for (const socket of peers) socket.destroy();
+      });
+    }
+  }
+}
+
+function readsBindProof(port: number, proof: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    // An IPv6-only socket can share its port with another IPv4 listener.
+    const socket = connect({
+      host: TUNNEL_LOOPBACK,
+      port,
+      signal: AbortSignal.timeout(1000),
+    });
+    const finish = (reachable: boolean) => {
+      socket.destroy();
+      resolve(reachable);
+    };
+    let received = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk: string) => {
+      received += chunk;
+      if (received === proof) finish(true);
+      else if (!proof.startsWith(received)) finish(false);
+    });
+    socket.once("end", () => finish(false));
+    socket.once("error", () => finish(false));
   });
 }
 

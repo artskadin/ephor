@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import { type AddressInfo, createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -17,7 +17,7 @@ import { parse } from "yaml";
 import { VERSION } from "../version";
 import { fakeEphorDirectory, fakeSshDirectory } from "./fake-ssh";
 import { BINARY, ephor } from "./run-binary";
-import { collectorOf, stateOf, TOKEN } from "./test-server";
+import { closedPortUrl, collectorOf, stateOf, TOKEN } from "./test-server";
 
 const fakeSsh = fakeSshDirectory();
 const fakeEphor = fakeEphorDirectory(BINARY);
@@ -89,6 +89,54 @@ const portOf = (url: string) => Number(new URL(url).port);
 const HECTOR =
   "probes:\n  reachability:\n    regions: { targets: [ru] }\nnodes:\n  - name: hector\n    host: 203.0.113.12\n    endpoints: { vpn: { tcp: 443 } }\n";
 
+function withService(
+  environment: ReturnType<typeof setup>["environment"],
+  options: {
+    failure?: string;
+    proof?:
+      | "verified"
+      | "config-conflict"
+      | "token-conflict"
+      | "listener-unverified";
+    beforeInstall?: "listener-unverified" | "listener-occupied";
+    failProof?: boolean;
+  } = {},
+) {
+  const bin = directory("ephor-service-fixture-");
+  const installed = join(bin, "installed");
+  writeFileSync(
+    join(bin, "ephor"),
+    [
+      "#!/bin/sh",
+      'if [ "$1" = service ]; then',
+      options.failure === undefined
+        ? `  touch "${installed}" && printf '%s\\n' 'ephor serve runs as a service' 'linger: enabled'; exit $?`
+        : `  printf '%s\\n' "${options.failure}" >&2; exit 2`,
+      "fi",
+      'if [ "$1" = api-access ] && [ "$2" = --running-service ]; then',
+      ...(options.failProof
+        ? [
+            `  echo '{"token":"fixture-secret-in-api-access-error"}' >&2; exit 1`,
+          ]
+        : []),
+      "  shift 2",
+      `  proof="${options.proof ?? "verified"}"`,
+      ...(options.beforeInstall === undefined
+        ? []
+        : [
+            `  if [ ! -f "${installed}" ]; then proof="${options.beforeInstall}"; fi`,
+          ]),
+      `  "${process.execPath}" "${BINARY}" api-access "$@" | sed "s/}$/,\\"service\\":\\"$proof\\"}/"`,
+      "  exit $?",
+      "fi",
+      `exec "${process.execPath}" "${BINARY}" "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  return { ...environment, PATH: `${bin}:${environment.PATH}` };
+}
+
 function expectOnlyCollectorSsh(here: string): void {
   const commands = readFileSync(join(here, "ssh.jsonl"), "utf8")
     .trimEnd()
@@ -103,21 +151,37 @@ function expectOnlyCollectorSsh(here: string): void {
     );
   }
 }
-/**
- * A port held for the test whose every connection is reset: what a
- * tunnel gives with nothing serving there. Held, so no other test's
- * server lands on it, as one could on a port merely found free.
- */
 async function nobodyServing(): Promise<number> {
-  const server = createServer((socket) => socket.resetAndDestroy());
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  cleanups.push(
-    () => new Promise<void>((resolve) => server.close(() => resolve())),
-  );
-  return (server.address() as AddressInfo).port;
+  return portOf(await closedPortUrl());
 }
 
 describe("ephor init --remote", () => {
+  it("rejects an IPv6-only bind before installing the service or updating the client", async () => {
+    const port = await nobodyServing();
+    const { here, there, environment } = setup({ apiPort: port });
+    writeFileSync(
+      join(there, "config.yaml"),
+      `api:\n  port: ${port}\n  bind: "::1"\n${HECTOR}`,
+    );
+    const path = join(here, "cli.yaml");
+    const previous =
+      "remote: bastion\ntoken: previous-fixture-token\napiPort: 31556\n";
+    writeFileSync(path, previous, { mode: 0o640 });
+
+    const run = await ephor(["init", "--remote", "bastion"], environment);
+
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain(
+      "api.bind must accept connections to 127.0.0.1 for SSH tunneling",
+    );
+    expect(readFileSync(path, "utf8")).toBe(previous);
+    expect(statSync(path).mode & 0o777).toBe(0o640);
+    const commands = readFileSync(environment.FAKE_SSH_LOG, "utf8");
+    expect(commands).toContain("ephor api-access --running-service");
+    expect(commands).not.toContain("ephor service install");
+    expect(commands).not.toContain('"-L"');
+  });
+
   it("explains the existing SSH requirement and the scope of remote setup", async () => {
     const run = await ephor(["init", "--help"]);
     expect(run.code).toBe(0);
@@ -143,7 +207,10 @@ describe("ephor init --remote", () => {
     expect(run.stdout).toContain(
       `created ${path}: local client configured for bastion`,
     );
-    expect(run.stdout).toContain("no `ephor serve` on bastion answers yet");
+    expect(run.stdout).toContain("API connection on bastion not verified");
+    expect(readFileSync(environment.FAKE_SSH_LOG, "utf8")).not.toContain(
+      '"-L"',
+    );
     // No systemd there is no failure: serve is kept running another way.
     expect(run.stdout).toContain(
       "bastion: automatic startup not configured (no systemd user service)",
@@ -176,10 +243,7 @@ describe("ephor init --remote", () => {
       const localConfig = `api:\n  port: ${port}\n${config}`;
       writeFileSync(join(here, "config.yaml"), localConfig);
 
-      const first = await ephor(["init", "--remote", "bastion"], {
-        ...environment,
-        FAKE_TUNNEL_UPSTREAM_PORT: String(port),
-      });
+      const first = await ephor(["init", "--remote", "bastion"], environment);
       const second = await ephor(["init", "--remote", "bastion"], environment);
 
       expect(first.code).toBe(0);
@@ -190,41 +254,155 @@ describe("ephor init --remote", () => {
       );
       expectOnlyCollectorSsh(here);
     },
+    10_000,
   );
 
-  it("says when the collector there answers, and status then goes through it", async () => {
+  it.each(["free", "occupied"] as const)(
+    "only installs over an existing service when its new API port is %s",
+    async (portState) => {
+      const collector =
+        portState === "occupied" ? await collectorOf(stateOf()) : undefined;
+      if (collector) cleanups.push(collector.close);
+      const targetPort = collector
+        ? portOf(collector.url)
+        : await nobodyServing();
+      const { here, environment } = setup({ apiPort: targetPort });
+      const path = join(here, "cli.yaml");
+      const previous =
+        "remote: bastion\ntoken: previous-fixture-token\napiPort: 31556\n";
+      writeFileSync(path, previous, { mode: 0o600 });
+
+      const run = await ephor(
+        ["init", "--remote", "bastion"],
+        withService(environment, {
+          beforeInstall:
+            portState === "free" ? "listener-unverified" : "listener-occupied",
+        }),
+      );
+
+      const commands = readFileSync(environment.FAKE_SSH_LOG, "utf8");
+      expect(commands).not.toContain('"-L"');
+      if (portState === "occupied") {
+        expect(run.code).toBe(2);
+        expect(run.stderr).toContain(
+          `API port ${targetPort} is already occupied`,
+        );
+        expect(commands).not.toContain("ephor service install");
+        expect(readFileSync(path, "utf8")).toBe(previous);
+        expect(collector?.requests).toEqual([]);
+      } else {
+        expect(run.code, run.stderr).toBe(0);
+        expect(commands).toContain("ephor service install");
+        expect(parse(readFileSync(path, "utf8"))).toMatchObject({
+          apiPort: targetPort,
+        });
+      }
+    },
+  );
+
+  it("does not print raw API access output when service verification fails", async () => {
+    const collector = await collectorOf(stateOf());
+    cleanups.push(collector.close);
+    const { here, environment } = setup({ apiPort: portOf(collector.url) });
+
+    const run = await ephor(
+      ["init", "--remote", "bastion"],
+      withService(environment, {
+        failProof: true,
+      }),
+    );
+
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain("could not read API settings on bastion");
+    expect(run.stdout + run.stderr).not.toContain(
+      "fixture-secret-in-api-access-error",
+    );
+    expect(collector.requests).toEqual([]);
+    expect(existsSync(join(here, "cli.yaml"))).toBe(false);
+  });
+
+  it("recognizes missing systemd regardless of the token text", async () => {
+    const { here, environment } = setup({ apiPort: await nobodyServing() });
+    const run = await ephor(["init", "--remote", "bastion"], {
+      ...environment,
+      FAKE_REMOTE_TOKEN: "systemd",
+    });
+
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.stdout).toContain("automatic startup not configured");
+    expect(parse(readFileSync(join(here, "cli.yaml"), "utf8"))).toMatchObject({
+      token: "systemd",
+    });
+  });
+
+  it.each([
+    ["EPHOR_TOKEN", "stale-local-token"],
+    ["EPHOR_API_URL", "https://older-collector.example"],
+  ] as const)(
+    "keeps the existing client when %s overrides it locally",
+    async (name, value) => {
+      const { here, environment } = setup({ apiPort: await nobodyServing() });
+      const path = join(here, "cli.yaml");
+      const previous = "remote: bastion\ntoken: previous-fixture-token\n";
+      writeFileSync(path, previous, { mode: 0o600 });
+
+      const run = await ephor(["init", "--remote", "bastion"], {
+        ...environment,
+        [name]: value,
+        FAKE_REMOTE_TOKEN: TOKEN,
+      });
+
+      expect(run.code).toBe(2);
+      expect(run.stderr).toContain(name);
+      expect(run.stdout + run.stderr).not.toContain(value);
+      expect(readFileSync(path, "utf8")).toBe(previous);
+      expect(readFileSync(environment.FAKE_SSH_LOG, "utf8")).not.toContain(
+        '"-L"',
+      );
+    },
+  );
+
+  it("prepares the client without sending the token; explicit status then uses it", async () => {
     const state = stateOf({ name: "achilles", status: "ok" });
     const collector = await collectorOf(state);
     cleanups.push(collector.close);
     const { environment } = setup({ apiPort: portOf(collector.url) });
 
-    const init = await ephor(["init", "--remote", "bastion"], environment);
+    const init = await ephor(
+      ["init", "--remote", "bastion"],
+      withService(environment),
+    );
+    expect(init.code).toBe(0);
+    expect(init.stdout).toContain(
+      "verified the service's API listener at bastion",
+    );
+    expect(collector.requests).toEqual([]);
     const status = await ephor(["status", "--json"], environment);
-
-    expect(init.stdout).toContain("the collector on bastion answers: 1 node");
     expect(status.code).toBe(0);
     expect(JSON.parse(status.stdout)).toEqual(state);
   });
 
-  it("reports a rejected token as an API response, without printing the token", async () => {
+  it("leaves a rejected token to explicit status, without printing the token", async () => {
     const collector = await collectorOf(stateOf());
     cleanups.push(collector.close);
-    const { here, there, environment } = setup({
+    const { there, environment } = setup({
       apiPort: portOf(collector.url),
     });
     const wrongToken = "wrong-fixture-token";
     writeFileSync(join(there, "token"), `${wrongToken}\n`);
-
-    const run = await ephor(["init", "--remote", "bastion"], environment);
-
-    expect(run.code).toBe(0);
-    expect(run.stdout).toContain("automatic startup not configured");
-    expect(run.stdout).toContain("local client configured for bastion");
-    expect(run.stdout).toContain(
-      `the collector on bastion rejected the token in ${join(here, "cli.yaml")}`,
+    const init = await ephor(
+      ["init", "--remote", "bastion"],
+      withService(environment),
     );
-    expect(run.stdout).not.toContain("did not answer");
-    expect(run.stdout + run.stderr).not.toContain(wrongToken);
+
+    expect(init.code).toBe(0);
+    expect(collector.requests).toEqual([]);
+    const status = await ephor(["status", "--json"], environment);
+    expect(status.code).toBe(2);
+    expect(status.stderr).toContain(
+      "the collector on bastion rejected the token",
+    );
+    expect(status.stdout + status.stderr).not.toContain(wrongToken);
     expect(collector.requests).toMatchObject([
       {
         method: "GET",
@@ -234,8 +412,10 @@ describe("ephor init --remote", () => {
     ]);
   });
 
-  it("reports HTTP 503 as an API response", async () => {
+  it("does not send the token to an HTTP listener without a managed service", async () => {
+    let requests = 0;
     const api = createHttpServer((_request, response) => {
+      requests++;
       response.writeHead(503, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: "fixture unavailable" }));
     });
@@ -243,47 +423,39 @@ describe("ephor init --remote", () => {
     cleanups.push(
       () => new Promise<void>((resolve) => api.close(() => resolve())),
     );
-    const { environment } = setup({
+    const { here, environment } = setup({
       apiPort: (api.address() as AddressInfo).port,
     });
 
+    const path = join(here, "cli.yaml");
+    const previous = "remote: bastion\ntoken: previous-fixture-token\n";
+    writeFileSync(path, previous, { mode: 0o600 });
     const run = await ephor(["init", "--remote", "bastion"], environment);
 
-    expect(run.code).toBe(0);
-    expect(run.stdout.trimEnd().split("\n").at(-1)).toBe(
-      "the collector on bastion answered 503: fixture unavailable",
-    );
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain("already has a listener on bastion");
+    expect(readFileSync(path, "utf8")).toBe(previous);
+    expect(requests).toBe(0);
   });
 
-  it.each(["ready", "failed"] as const)(
+  it.each([
+    ["ready", undefined],
+    ["failed", "ephor.service did not start"],
+    ["occupied", "something already listens on 127.0.0.1:32124"],
+  ] as const)(
     "reports service setup separately from client setup and API verification: %s",
-    async (service) => {
+    async (service, failure) => {
       const collector = await collectorOf(stateOf());
       cleanups.push(collector.close);
       const { here, environment } = setup({ apiPort: portOf(collector.url) });
-      const serviceFixture = directory("ephor-service-fixture-");
-      writeFileSync(
-        join(serviceFixture, "ephor"),
-        [
-          "#!/bin/sh",
-          'if [ "$1" = service ]; then',
-          service === "ready"
-            ? "  printf '%s\\n' 'ephor serve runs as a service' 'linger: enabled'; exit 0"
-            : "  echo 'ephor.service did not start' >&2; exit 2",
-          "fi",
-          `exec "${process.execPath}" "${BINARY}" "$@"`,
-          "",
-        ].join("\n"),
-        { mode: 0o755 },
-      );
       const path = join(here, "cli.yaml");
       const previous = "remote: bastion\ntoken: previous-fixture-token\n";
-      if (service === "failed") writeFileSync(path, previous, { mode: 0o600 });
+      if (failure !== undefined) writeFileSync(path, previous, { mode: 0o600 });
 
-      const run = await ephor(["init", "--remote", "bastion"], {
-        ...environment,
-        PATH: `${serviceFixture}:${environment.PATH}`,
-      });
+      const run = await ephor(
+        ["init", "--remote", "bastion"],
+        withService(environment, failure === undefined ? {} : { failure }),
+      );
 
       expectOnlyCollectorSsh(here);
       if (service === "ready") {
@@ -291,15 +463,56 @@ describe("ephor init --remote", () => {
         expect(run.stdout).toContain("bastion: ephor serve runs as a service");
         expect(run.stdout).toContain("bastion: linger: enabled");
         expect(run.stdout).toContain("local client configured for bastion");
-        expect(run.stdout).toContain("the collector on bastion answers");
-        expect(collector.requests).toHaveLength(1);
+        expect(run.stdout).toContain(
+          "verified the service's API listener at bastion",
+        );
+        expect(collector.requests).toHaveLength(0);
       } else {
         expect(run.code).toBe(2);
-        expect(run.stdout).toContain("ephor.service did not start");
+        expect(run.stdout).toContain(failure);
         expect(run.stdout).not.toContain("local client configured");
         expect(readFileSync(path, "utf8")).toBe(previous);
         expect(collector.requests).toHaveLength(0);
       }
+    },
+  );
+
+  it.each([
+    ["config-conflict", "running service uses a different EPHOR_CONFIG"],
+    [
+      "token-conflict",
+      "running service's token differs from the SSH shell's token",
+    ],
+    [
+      "listener-unverified",
+      "could not verify that ephor.service owns the API listener",
+    ],
+  ] as const)(
+    "makes no API request when service verification reports %s",
+    async (proof, reason) => {
+      const collector = await collectorOf(stateOf());
+      cleanups.push(collector.close);
+      const { here, environment } = setup({ apiPort: portOf(collector.url) });
+      const path = join(here, "cli.yaml");
+      const previous = "remote: bastion\ntoken: previous-fixture-token\n";
+      writeFileSync(path, previous, { mode: 0o600 });
+      const remoteToken = "ssh-shell-fixture-token";
+
+      const run = await ephor(["init", "--remote", "bastion"], {
+        ...withService(environment, { proof }),
+        FAKE_REMOTE_TOKEN: remoteToken,
+      });
+
+      expect(run.code).toBe(2);
+      expect(run.stderr).toContain(reason);
+      expect(run.stdout + run.stderr).not.toContain(remoteToken);
+      expect(run.stdout).not.toContain("the collector on bastion answers");
+      expect(readFileSync(path, "utf8")).toBe(previous);
+      expect(collector.requests).toHaveLength(0);
+      const commands = readFileSync(environment.FAKE_SSH_LOG, "utf8");
+      expect(commands).not.toContain('"-L"');
+      if (proof === "config-conflict" || proof === "token-conflict")
+        expect(commands).not.toContain("ephor service install");
     },
   );
 
@@ -328,13 +541,13 @@ describe("ephor init --remote", () => {
     writeFileSync(join(there, "config.yaml"), HECTOR);
 
     const run = await ephor(["init", "--remote", "bastion"], {
-      ...environment,
+      ...withService(environment),
       FAKE_REMOTE_BANNER: "Welcome to bastion! nvm loaded",
       FAKE_TUNNEL_UPSTREAM_PORT: String(portOf(collector.url)),
     });
 
     expect(run.code, run.stderr).toBe(0);
-    expect(collector.requests).toHaveLength(1);
+    expect(collector.requests).toHaveLength(0);
     expect(parse(readFileSync(join(here, "cli.yaml"), "utf8"))).toEqual({
       remote: "bastion",
       token: TOKEN,
@@ -342,15 +555,20 @@ describe("ephor init --remote", () => {
   });
 
   it("copies the config here there when the remote config does not exist", async () => {
+    const collector = await collectorOf(stateOf());
+    cleanups.push(collector.close);
     const { here, there, environment } = setup({
       apiPort: await nobodyServing(),
       configMissing: true,
     });
-    const port = await nobodyServing();
+    const port = 32124;
     const mine = `api:\n  port: ${port}\n${HECTOR.replace("name: hector", "name: mine")}`;
     writeFileSync(join(here, "config.yaml"), mine);
 
-    const run = await ephor(["init", "--remote", "bastion"], environment);
+    const run = await ephor(["init", "--remote", "bastion"], {
+      ...withService(environment),
+      FAKE_TUNNEL_UPSTREAM_PORT: String(portOf(collector.url)),
+    });
 
     expect(run.code).toBe(0);
     expect(run.stdout).toContain(
@@ -361,8 +579,16 @@ describe("ephor init --remote", () => {
     expect(parse(readFileSync(join(here, "cli.yaml"), "utf8"))).toMatchObject({
       apiPort: port,
     });
+    expect(collector.requests).toHaveLength(0);
+    expect(run.stdout).toContain(
+      "verified the service's API listener at bastion:127.0.0.1:32124",
+    );
+    expect(run.stdout).not.toContain("bastion:127.0.0.1:31556");
 
-    const again = await ephor(["init", "--remote", "bastion"], environment);
+    const again = await ephor(
+      ["init", "--remote", "bastion"],
+      withService(environment),
+    );
 
     expect(again.stdout).toContain(
       `kept bastion:${join(there, "config.yaml")}: the same as ${join(here, "config.yaml")} here`,
@@ -408,11 +634,16 @@ describe("ephor init --remote", () => {
 
     const fixedConfig = `api:\n  port: ${port}\n${HECTOR}`;
     writeFileSync(localConfig, fixedConfig);
-    const retry = await ephor(["init", "--remote", "bastion"], environment);
+    const retry = await ephor(
+      ["init", "--remote", "bastion"],
+      withService(environment),
+    );
 
     expect(retry.code, retry.stderr).toBe(0);
     expect(readFileSync(remoteConfig, "utf8")).toBe(fixedConfig);
-    expect(retry.stdout).toContain("the collector on bastion answers");
+    expect(retry.stdout).toContain(
+      "verified the service's API listener at bastion",
+    );
     expectOnlyCollectorSsh(here);
   });
 
@@ -434,6 +665,10 @@ describe("ephor init --remote", () => {
     expect(run.code).toBe(2);
     expect(run.stdout).toContain("invalid YAML or a malformed nodes list");
     expect(readFileSync(join(there, "config.yaml"), "utf8")).toBe(broken);
+    expect(existsSync(join(here, "cli.yaml"))).toBe(false);
+    const commands = readFileSync(environment.FAKE_SSH_LOG, "utf8");
+    expect(commands).not.toContain("ephor service install");
+    expect(commands).not.toContain('"-L"');
   });
 
   it("says so when the config here is not YAML", async () => {
@@ -498,12 +733,12 @@ describe("ephor init --remote", () => {
 
     expect(run.code).toBe(2);
     expect(run.stderr).toBe(
-      "cannot reach unreachable.test over ssh: ssh: Could not resolve hostname unreachable.test: Name or service not known\n",
+      "cannot reach unreachable.test over ssh: exit code 255\n",
     );
   });
 
   it("makes the token there when it has none and nothing serves there", async () => {
-    const nobody = await nobodyServing();
+    const nobody = portOf(await closedPortUrl());
     const { here, there, environment } = setup({
       apiPort: nobody,
       token: false,
@@ -539,8 +774,9 @@ describe("ephor init --remote", () => {
 
     expect(run.code).toBe(2);
     expect(run.stderr).toContain(
-      `answers on its port ${portOf(collector.url)}: it runs with another config`,
+      `port ${portOf(collector.url)} already has a listener`,
     );
+    expect(collector.requests).toHaveLength(0);
     expect(run.stderr).toContain(
       "export EPHOR_CONFIG=<its path> on the first line of ~/.bashrc there",
     );
@@ -585,6 +821,36 @@ describe("ephor init --remote", () => {
     expect(statSync(join(here, "cli.yaml")).mode & 0o777).toBe(0o600);
   });
 
+  it.each([false, true])(
+    "keeps the local client unchanged with an empty inventory and occupied port (existing: %s)",
+    async (hasClient) => {
+      const listener = await collectorOf(stateOf());
+      cleanups.push(listener.close);
+      const { here, environment } = setup({
+        apiPort: portOf(listener.url),
+        nodesThere: false,
+      });
+      const path = join(here, "cli.yaml");
+      const previous = "remote: bastion\ntoken: previous-fixture-token\n";
+      if (hasClient) writeFileSync(path, previous, { mode: 0o640 });
+
+      const run = await ephor(["init", "--remote", "bastion"], environment);
+
+      expect(run.code).toBe(2);
+      expect(run.stderr).toContain("no nodes in bastion");
+      expect(run.stdout).not.toContain("local client configured");
+      expect(existsSync(path)).toBe(hasClient);
+      if (hasClient) {
+        expect(readFileSync(path, "utf8")).toBe(previous);
+        expect(statSync(path).mode & 0o777).toBe(0o640);
+      }
+      const commands = readFileSync(environment.FAKE_SSH_LOG, "utf8");
+      expect(commands).not.toContain("ephor service install");
+      expect(commands).not.toContain('"-L"');
+      expect(listener.requests).toEqual([]);
+    },
+  );
+
   it("says to remove a cli.yaml it cannot read", async () => {
     const { here, environment } = setup({ apiPort: 1 });
     writeFileSync(join(here, "cli.yaml"), "remote: [\n", { mode: 0o600 });
@@ -610,7 +876,7 @@ describe("ephor init --remote", () => {
       `not done yet:\n  - no nodes in bastion:${join(there, "config.yaml")}: list yours there`,
     );
     expect(run.stderr).toContain("run `ephor init --remote bastion` again");
-    expect(statSync(join(here, "cli.yaml")).mode & 0o777).toBe(0o600);
+    expect(existsSync(join(here, "cli.yaml"))).toBe(false);
   });
 
   // Commander puts "(Did you mean …?)" after its error: not the last line.
