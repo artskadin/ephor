@@ -461,6 +461,233 @@ describe("ApiClient.state", () => {
     expect(failure.failure).toBe("bad-answer");
   });
 
+  it.each([
+    ["missing probes", { probes: undefined }],
+    ["invalid reason", { reasons: [null] }],
+    ["invalid metric", { metrics: [null] }],
+    ["invalid endpoint", { endpoints: [{ transport: 123 }] }],
+    [
+      "fractional endpoint counts",
+      {
+        endpoints: [
+          {
+            name: "ingress",
+            destination: "192.0.2.10:443",
+            transport: "tcp",
+            status: "warn",
+            verdict: "partial",
+            regions: [
+              {
+                region: "ru",
+                required: true,
+                method: "tcp",
+                total: 2,
+                passed: 1,
+                reported: 1.5,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    [
+      "invalid acknowledgement note",
+      {
+        acknowledged: {
+          node: "achilles",
+          status: "warn",
+          since: NOW,
+          untilOk: false,
+          note: {},
+        },
+      },
+    ],
+    [
+      "non-scalar port label",
+      {
+        metrics: [
+          {
+            metric: "system.ports",
+            probe: "system",
+            status: "ok",
+            severity: "ok",
+            expectedEverySeconds: 60,
+            meta: { listening: [{ toString: null }] },
+          },
+        ],
+      },
+    ],
+  ])("rejects a node with %s before rendering", async (_issue, fields) => {
+    const state = stateOf({ name: "achilles", status: "warn" });
+    const url = await serverAnswering(
+      200,
+      JSON.stringify({
+        ...state,
+        nodes: [{ ...state.nodes[0], ...fields }],
+      }),
+    );
+    const failure = await failureOf(
+      new ApiClient({ apiUrl: url, token: TOKEN }),
+    );
+
+    expect(failure.failure).toBe("bad-answer");
+    expect(failure.message).toContain("is not a state");
+  });
+
+  it.each([
+    [
+      "more passes than reports",
+      "regions",
+      { passed: 4, reported: 3, total: 5 },
+    ],
+    [
+      "more reports than selected points",
+      "regions",
+      { passed: 2, reported: 4, total: 3 },
+    ],
+    [
+      "too many rejected answers",
+      "attemptRegions",
+      { passed: 1, reported: 2, total: 3, invalid: 2 },
+    ],
+    [
+      "more passes than selected points without reported",
+      "regions",
+      { passed: 4, total: 3 },
+    ],
+    [
+      "a rejected answer without unreported points",
+      "regions",
+      { passed: 1, total: 3, invalid: 1 },
+    ],
+  ])(
+    "rejects %s before displaying endpoint evidence",
+    async (_issue, field, counts) => {
+      const state = stateOf({ name: "achilles", status: "warn" });
+      const url = await serverAnswering(
+        200,
+        JSON.stringify({
+          ...state,
+          nodes: [
+            {
+              ...state.nodes[0],
+              endpoints: [
+                {
+                  name: "ingress",
+                  destination: "192.0.2.10:443",
+                  transport: "tcp",
+                  status: "warn",
+                  verdict: "partial",
+                  regions: [],
+                  [field]: [
+                    { region: "ru", required: true, method: "tcp", ...counts },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+      );
+
+      const failure = await failureOf(
+        new ApiClient({ apiUrl: url, token: TOKEN }),
+      );
+      expect(failure.failure).toBe("bad-answer");
+      expect(failure.message).toContain("is not a state");
+    },
+  );
+
+  it("accepts omitted report counts and the boundary for rejected answers", async () => {
+    const state = stateOf({ name: "achilles", status: "warn" });
+    const answer = {
+      ...state,
+      nodes: [
+        {
+          ...state.nodes[0],
+          endpoints: [
+            {
+              name: "ingress",
+              destination: "192.0.2.10:443",
+              transport: "tcp",
+              status: "warn",
+              verdict: "partial",
+              regions: [
+                {
+                  region: "ru",
+                  required: true,
+                  method: "tcp",
+                  passed: 3,
+                  total: 3,
+                },
+                {
+                  region: "kz",
+                  required: true,
+                  method: "tcp",
+                  passed: 1,
+                  reported: 1,
+                  total: 3,
+                  invalid: 2,
+                },
+                {
+                  region: "de",
+                  required: false,
+                  method: "tcp",
+                  passed: 0,
+                  reported: 0,
+                  total: 2,
+                  invalid: 2,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const url = await serverAnswering(200, JSON.stringify(answer));
+    const client = new ApiClient({ apiUrl: url, token: TOKEN });
+    await expect(client.state()).resolves.toEqual(answer);
+  });
+
+  it.each([
+    ["invalid pending names", { complete: false, pending: [null] }],
+    [
+      "pending names after completion",
+      { complete: true, pending: ["achilles"] },
+    ],
+    ["no pending names before completion", { complete: false, pending: [] }],
+    [
+      "malformed skipped checks",
+      { complete: true, pending: [], notRun: [null] },
+    ],
+  ])("rejects a check answer with %s", async (_issue, fields) => {
+    const url = await serverAnswering(
+      200,
+      JSON.stringify({
+        ...stateOf(),
+        startedAt: NOW,
+        ...fields,
+      }),
+    );
+    const client = new ApiClient({ apiUrl: url, token: TOKEN });
+    await expect(client.check({})).rejects.toMatchObject({
+      failure: "bad-answer",
+    });
+  });
+
+  it("accepts an unknown string reason for a skipped check", async () => {
+    const answer = {
+      ...stateOf(),
+      startedAt: NOW,
+      complete: true,
+      pending: [],
+      notRun: [{ node: "achilles", probe: "speed", disabledReason: "budget" }],
+    };
+    const url = await serverAnswering(200, JSON.stringify(answer));
+    const client = new ApiClient({ apiUrl: url, token: TOKEN });
+
+    await expect(client.check({})).resolves.toEqual(answer);
+  });
+
   it("reports invalid JSON when the response body was received in full", async () => {
     const url = await serverAnswering(200, '{"now":');
     const failure = await failureOf(

@@ -53,7 +53,8 @@ export interface MetricView {
    * value by it and the age by `status`.
    */
   severity: MetricSeverity;
-  value?: number | undefined;
+  /** A non-finite measurement can arrive as null after JSON serialization. */
+  value?: number | null | undefined;
   ok?: boolean | undefined;
   meta?: Record<string, unknown> | undefined;
   ts?: number | undefined;
@@ -624,23 +625,33 @@ function countsText(regions: unknown): string {
     .join(", ");
 }
 
-function isDecisiveCount(value: unknown): value is DecisiveCount {
+export function isDecisiveCount(value: unknown): value is DecisiveCount {
   if (typeof value !== "object" || value === null) return false;
 
-  const candidate = value as Record<string, unknown>;
+  const { region, required, method, passed, total, reported, invalid } =
+    value as Record<string, unknown>;
+  if (
+    typeof region !== "string" ||
+    typeof required !== "boolean" ||
+    typeof method !== "string" ||
+    !isCount(passed) ||
+    !isCount(total) ||
+    (reported !== undefined && !isCount(reported)) ||
+    (invalid !== undefined && (!isCount(invalid) || invalid === 0))
+  ) {
+    return false;
+  }
 
+  const reportedCount = reported ?? total;
   return (
-    typeof candidate.region === "string" &&
-    typeof candidate.required === "boolean" &&
-    typeof candidate.method === "string" &&
-    typeof candidate.passed === "number" &&
-    typeof candidate.total === "number" &&
-    (candidate.invalid === undefined ||
-      (typeof candidate.invalid === "number" &&
-        Number.isSafeInteger(candidate.invalid) &&
-        candidate.invalid > 0)) &&
-    (candidate.reported === undefined || typeof candidate.reported === "number")
+    passed <= reportedCount &&
+    reportedCount <= total &&
+    (invalid ?? 0) <= total - reportedCount
   );
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 function verdictFromView(view: MetricView | undefined): Verdict {
@@ -649,6 +660,6 @@ function verdictFromView(view: MetricView | undefined): Verdict {
   return isVerdict(verdict) ? verdict : "unknown";
 }
 
-function isVerdict(value: unknown): value is Verdict {
+export function isVerdict(value: unknown): value is Verdict {
   return typeof value === "string" && Object.hasOwn(VERDICT_SEVERITY, value);
 }

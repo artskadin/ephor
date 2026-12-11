@@ -1,4 +1,3 @@
-import type { ProbeDisabledReason } from "../config/resolve";
 import type { NodeState } from "../state/node-state";
 import type { Acknowledgement } from "../storage/types";
 import type { MetricPoint } from "../types/metrics";
@@ -77,7 +76,8 @@ export interface CheckResponse extends StateResponse {
 export interface ProbeNotRun {
   node: string;
   probe: string;
-  disabledReason: ProbeDisabledReason;
+  /** A newer collector may report a reason this client does not know. */
+  disabledReason: string;
 }
 
 export interface MetricsResponse {

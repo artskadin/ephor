@@ -1,4 +1,6 @@
 import { DISABLED_REASON_TEXT, type ProbeNotRun } from "@ephorate/core";
+import { isProbeNotRun } from "../state-response";
+import { terminalText } from "./journal-text";
 
 // Past this many, a count: 198 names on one line help nobody. Chosen.
 const NODE_NAMES_SHOWN = 5;
@@ -19,7 +21,7 @@ export function notRunText(
 
   const groupTexts = groupByProbeAndReason(probesNotRun).map(
     ({ probeName, disabledReason, nodeNames }) =>
-      `${probeName} on ${describeNodes(nodeNames, checkedNodeCount)} ` +
+      `${terminalText(probeName)} on ${describeNodes(nodeNames, checkedNodeCount)} ` +
       `(${describeReason(disabledReason)})`,
   );
 
@@ -63,23 +65,12 @@ function describeNodes(
     return `${nodeNames.length} of ${checkedNodeCount} nodes`;
   }
 
-  return nodeNames.join(", ");
+  return nodeNames.map(terminalText).join(", ");
 }
 
 // A newer serve may know a reason this client does not: its own word then.
 function describeReason(disabledReason: string): string {
   return Object.hasOwn(DISABLED_REASON_TEXT, disabledReason)
-    ? DISABLED_REASON_TEXT[disabledReason as ProbeNotRun["disabledReason"]]
-    : disabledReason;
-}
-
-function isProbeNotRun(value: unknown): value is ProbeNotRun {
-  if (typeof value !== "object" || value === null) return false;
-
-  const candidate = value as Record<string, unknown>;
-  return (
-    typeof candidate.node === "string" &&
-    typeof candidate.probe === "string" &&
-    typeof candidate.disabledReason === "string"
-  );
+    ? DISABLED_REASON_TEXT[disabledReason as keyof typeof DISABLED_REASON_TEXT]
+    : terminalText(disabledReason);
 }

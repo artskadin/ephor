@@ -14,6 +14,8 @@ import {
 import { Box, Text } from "ink";
 import type { ReactElement } from "react";
 import wrapAnsi from "wrap-ansi";
+import { isPortLabel } from "../state-response";
+import { terminalText } from "./journal-text";
 import { type TerminalRole, terminalStyle } from "./terminal-style";
 import type { WatchPalette } from "./watch-theme";
 
@@ -363,7 +365,7 @@ function buildRow(
   const row: Row = {
     nodeName: node.name,
     nameCell: {
-      text: `${node.status === "ok" ? "" : "! "}${node.name}`,
+      text: `${node.status === "ok" ? "" : "! "}${terminalText(node.name)}`,
       role: node.status === "unknown" ? undefined : ROLE_BY_STATUS[node.status],
     },
     values: cells.map((cell) =>
@@ -378,10 +380,9 @@ function buildRow(
         : { text: "" },
     ),
     reasons: reasonsFor(node, details).map((reason) =>
-      // Tab stops would depend on the terminal column, unlike a space.
       reason.map((part) => ({
         ...part,
-        text: part.text.replaceAll("\t", " "),
+        text: terminalText(part.text),
       })),
     ),
   };
@@ -665,7 +666,9 @@ function acknowledgementText(
     parts.push(`${formatDuration(acknowledgement.until - now)} left`);
   }
   const note =
-    acknowledgement.note === undefined ? "" : `: ${acknowledgement.note}`;
+    acknowledgement.note === undefined
+      ? ""
+      : `: ${terminalText(acknowledgement.note)}`;
 
   return `${parts.join(", ")}${note}`;
 }
@@ -676,13 +679,11 @@ function percentColumn(title: string, probe: string, metric: string): Column {
     probe,
     read: (node) => {
       const view = metricView(node, metric);
+      const value = finiteValue(view?.value);
 
       return (
         view &&
-        cellFromView(
-          view,
-          view.value === undefined ? "?" : `${Math.round(view.value)}%`,
-        )
+        cellFromView(view, value === undefined ? "?" : `${Math.round(value)}%`)
       );
     },
   };
@@ -729,8 +730,8 @@ function trafficCell(
 
 /** ` ↑85%`, or nothing without a bandwidth in the config. */
 function fullestPercentText(percents: TrafficViews): string {
-  const received = percents.received?.value;
-  const sent = percents.sent?.value;
+  const received = finiteValue(percents.received?.value);
+  const sent = finiteValue(percents.sent?.value);
   if (received === undefined && sent === undefined) return "";
 
   return (sent ?? -1) > (received ?? -1)
@@ -740,11 +741,18 @@ function fullestPercentText(percents: TrafficViews): string {
 
 // A tenth below 10 (an idle node reads 0.3), whole above it; rounded to
 // the tenth first, or 9.96 would print as 10.0.
-function mbpsText(value: number | undefined): string {
-  if (value === undefined) return "?";
+function mbpsText(value: number | null | undefined): string {
+  const mbps = finiteValue(value);
+  if (mbps === undefined) return "?";
 
-  const tenths = Math.round(value * 10) / 10;
+  const tenths = Math.round(mbps * 10) / 10;
   return tenths < 10 ? tenths.toFixed(1) : `${Math.round(tenths)}`;
+}
+
+function finiteValue(value: number | null | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value
+    : undefined;
 }
 
 // What listens, for reference: without `ports` in the config nothing is
@@ -794,7 +802,9 @@ function stringListIn(
 ): string[] {
   const value = meta?.[key];
 
-  return Array.isArray(value) ? value.map(String) : [];
+  return Array.isArray(value)
+    ? value.filter(isPortLabel).map((label) => terminalText(String(label)))
+    : [];
 }
 
 function metricView(node: NodeState, metric: string): MetricView | undefined {

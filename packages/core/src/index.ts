@@ -147,7 +147,9 @@ export {
   buildNodeState,
   endpointProblemReason,
   exceededThresholdLevel,
+  isDecisiveCount,
   isMetricStatus,
+  isVerdict,
   REACHABILITY_VERDICT_METRIC,
   STATUS_RANK,
 } from "./state/node-state";

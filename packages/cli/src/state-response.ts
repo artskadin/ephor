@@ -1,0 +1,153 @@
+import {
+  type Acknowledgement,
+  type CheckResponse,
+  isDecisiveCount,
+  isMetricStatus,
+  isVerdict,
+  type ProbeNotRun,
+  type StateResponse,
+} from "@ephorate/core";
+
+/** Validate the fields the client consumes while allowing added wire fields. */
+export function isStateResponse(value: unknown): value is StateResponse {
+  return (
+    isRecord(value) &&
+    Number.isFinite(value.now) &&
+    (value.version === undefined || typeof value.version === "string") &&
+    Array.isArray(value.nodes) &&
+    value.nodes.every(isNodeState)
+  );
+}
+
+export function isCheckResponse(value: unknown): value is CheckResponse {
+  if (!isStateResponse(value)) return false;
+  const { startedAt, pending, complete, notRun } =
+    value as Partial<CheckResponse>;
+  if (
+    !Number.isFinite(startedAt) ||
+    !isStringList(pending) ||
+    complete !== (pending.length === 0) ||
+    (notRun !== undefined &&
+      (!Array.isArray(notRun) || !notRun.every(isProbeNotRun)))
+  ) {
+    return false;
+  }
+
+  if (pending.length === 0) return true;
+  const nodeNames = new Set(value.nodes.map(({ name }) => name));
+  return pending.every((name) => nodeNames.has(name));
+}
+
+export function isProbeNotRun(value: unknown): value is ProbeNotRun {
+  return (
+    isRecord(value) &&
+    typeof value.node === "string" &&
+    typeof value.probe === "string" &&
+    typeof value.disabledReason === "string"
+  );
+}
+
+export function isAcknowledgement(value: unknown): value is Acknowledgement {
+  return (
+    isRecord(value) &&
+    typeof value.node === "string" &&
+    isMetricStatus(value.status) &&
+    Number.isFinite(value.since) &&
+    optionalNumber(value.until) &&
+    typeof value.untilOk === "boolean" &&
+    optionalString(value.note)
+  );
+}
+
+function isNodeState(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.name === "string" &&
+    isMetricStatus(value.status) &&
+    (value.reachability === null || isVerdict(value.reachability)) &&
+    isStringList(value.probes) &&
+    isStringList(value.reasons) &&
+    Array.isArray(value.metrics) &&
+    value.metrics.every(isMetricView) &&
+    (value.endpoints === undefined ||
+      (Array.isArray(value.endpoints) && value.endpoints.every(isEndpoint))) &&
+    (value.acknowledged === undefined || isAcknowledgement(value.acknowledged))
+  );
+}
+
+function isMetricView(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.metric === "string" &&
+    typeof value.probe === "string" &&
+    isMetricStatus(value.status) &&
+    isMetricStatus(value.severity) &&
+    value.severity !== "stale" &&
+    (value.value === null || optionalNumber(value.value)) &&
+    optionalNumber(value.ts) &&
+    optionalNumber(value.ageSeconds) &&
+    (value.expectedEverySeconds === null ||
+      Number.isFinite(value.expectedEverySeconds)) &&
+    (value.ok === undefined || typeof value.ok === "boolean") &&
+    (value.breached === undefined ||
+      value.breached === "warn" ||
+      value.breached === "critical") &&
+    (value.meta === undefined ||
+      (isRecord(value.meta) &&
+        (value.metric !== "system.ports" || isPortMetadata(value.meta))))
+  );
+}
+
+function isPortMetadata(meta: Record<string, unknown>): boolean {
+  return (
+    optionalString(meta.detail) &&
+    optionalString(meta.unreadable) &&
+    [meta.listening, meta.missing, meta.undeclared].every(
+      (list) =>
+        list === undefined || (Array.isArray(list) && list.every(isPortLabel)),
+    )
+  );
+}
+
+export function isPortLabel(value: unknown): value is string | number {
+  return typeof value === "string" || Number.isFinite(value);
+}
+
+function isEndpoint(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.name === "string" &&
+    typeof value.destination === "string" &&
+    (value.transport === "tcp" ||
+      value.transport === "https" ||
+      value.transport === "udp") &&
+    isMetricStatus(value.status) &&
+    (value.verdict === null || isVerdict(value.verdict)) &&
+    optionalNumber(value.ageSeconds) &&
+    optionalString(value.reason) &&
+    optionalString(value.error) &&
+    Array.isArray(value.regions) &&
+    value.regions.every(isDecisiveCount) &&
+    (value.attemptRegions === undefined ||
+      (Array.isArray(value.attemptRegions) &&
+        value.attemptRegions.every(isDecisiveCount)))
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isStringList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === "string")
+  );
+}
+
+function optionalNumber(value: unknown): boolean {
+  return value === undefined || Number.isFinite(value);
+}
+
+function optionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}

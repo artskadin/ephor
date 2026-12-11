@@ -48,6 +48,34 @@ describe("ephor status", () => {
     expect(run.stderr).toBe("");
   });
 
+  it("sanitizes the status table while preserving the original state in JSON", async () => {
+    const name = "router\r\n\u202e\u001b[2Jname";
+    const state = stateOf({ name, status: "warn" });
+    state.nodes[0]?.metrics.push({
+      metric: "system.load_percent",
+      probe: "system",
+      status: "warn",
+      severity: "warn",
+      value: Infinity,
+      expectedEverySeconds: 60,
+    });
+    const collector = await collectorOf(state);
+    cleanups.push(collector.close);
+    const environment = { EPHOR_API_URL: collector.url, EPHOR_TOKEN: TOKEN };
+
+    const table = await ephor(["status", "--plain"], environment);
+    expect(table.code, table.stderr).toBe(0);
+    expect(table.stdout).toContain("router    [2Jname");
+    expect(table.stdout).toContain("?");
+    expect(table.stdout).not.toContain("\r");
+    expect(table.stdout).not.toContain("\u202e");
+    expect(table.stdout).not.toContain("\u001b[2J");
+
+    const json = await ephor(["status", "--json"], environment);
+    expect(json.code, json.stderr).toBe(0);
+    expect(JSON.parse(json.stdout)).toEqual(JSON.parse(JSON.stringify(state)));
+  });
+
   // stdout stays the data; the person is told on stderr.
   it("warns on stderr when the collector runs another ephor", async () => {
     const state = {

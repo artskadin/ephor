@@ -13,7 +13,7 @@ import {
   type StateResponse,
   selectProbeNames,
 } from "@ephorate/core";
-import { ApiError, isCheckResponse, namesNodesTheOldWay } from "../api-client";
+import { ApiError, namesNodesTheOldWay } from "../api-client";
 import { isLoopbackHostname } from "../client-config";
 import { UsageError } from "../exit-code";
 import { notOnPathMessage, quoteForShell, runOverSsh } from "../remote-command";
@@ -24,8 +24,10 @@ import {
   olderEphorMessage,
   versionIn,
 } from "../remote-version";
+import { terminalText } from "../render/journal-text";
 import { notRunText } from "../render/not-run-text";
 import { stateText } from "../render/state-text";
+import { isCheckResponse } from "../state-response";
 import { lastLine } from "../tunnel";
 
 /** What `ApiClient` offers; an interface so a test can stand one in. */
@@ -171,7 +173,7 @@ async function awaitPending(
   let lastNoted = "";
 
   while (pending.length > 0) {
-    const line = `still running on ${pending.length}: ${pending.join(", ")}`;
+    const line = `still running on ${pending.length}: ${pending.map(terminalText).join(", ")}`;
     if (line !== lastNoted) note(line);
     lastNoted = line;
 

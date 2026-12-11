@@ -1,10 +1,12 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CheckResponse, NodeState, StateResponse } from "@ephorate/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ephor, type Run } from "./run-binary";
-import { closedPortUrl, collectorOf, NOW, TOKEN } from "./test-server";
+import { closed, closedPortUrl, collectorOf, NOW, TOKEN } from "./test-server";
 
 /**
  * `ephor check` as a process, without a daemon. The nodes' ssh targets do
@@ -250,6 +252,51 @@ describe("ephor check through the daemon", () => {
     ]);
     expect(run.stderr).toBe("");
   });
+
+  it.each([false, true])(
+    "rejects a pending node missing from the initial state without polling (other nodes: %s)",
+    async (hasOtherNodes) => {
+      const nodes = hasOtherNodes ? stateReportedAt(NOW).nodes : [];
+      const pending = hasOtherNodes ? ["achilles", "prague"] : ["prague"];
+      const requests: string[] = [];
+      const server = createServer((request, response) => {
+        requests.push(`${request.method} ${request.url}`);
+        request.resume();
+        if (request.method === "POST") {
+          response.end(
+            JSON.stringify({
+              now: NOW,
+              startedAt: NOW,
+              complete: false,
+              pending,
+              nodes,
+            }),
+          );
+        } else {
+          response.writeHead(503);
+          response.end(
+            JSON.stringify({ error: "the fixture should not be polled" }),
+          );
+        }
+      });
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+      cleanups.push(() => closed(server));
+      const { port } = server.address() as AddressInfo;
+
+      const run = await ephor(["check", "--plain"], {
+        EPHOR_API_URL: `http://127.0.0.1:${port}`,
+        EPHOR_TOKEN: TOKEN,
+      });
+
+      expect(run.code).toBe(2);
+      expect(run.stdout).toBe("");
+      expect(run.stderr).toContain("is not a check result");
+      expect(run.stderr).not.toContain("still running");
+      expect(requests).toEqual(["POST /api/check"]);
+    },
+  );
 
   it("polls /api/state after an incomplete answer until every pair reported", async () => {
     const startedAt = NOW - 10;

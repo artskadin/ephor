@@ -67,4 +67,19 @@ describe("notRunText", () => {
     expect(notRunText(wire, 2)).toBe("not run: speed on german (budget)");
     expect(notRunText({ node: "german" }, 2)).toBeUndefined();
   });
+
+  it("keeps wire names and an unknown reason on one line", () => {
+    expect(
+      notRunText(
+        [
+          {
+            node: "gate\r\nway",
+            probe: "speed\u202e",
+            disabledReason: "budget\u2028empty",
+          },
+        ],
+        1,
+      ),
+    ).toBe("not run: speed  on gate  way (budget empty)");
+  });
 });

@@ -1,7 +1,6 @@
 import { Agent, request as httpRequest } from "node:http";
 import { Readable } from "node:stream";
 import {
-  type Acknowledgement,
   type AcknowledgementResponse,
   type AcknowledgeRequest,
   CHECK_MAX_WAIT_SECONDS,
@@ -15,7 +14,6 @@ import {
   type IncidentListResponse,
   type IncidentReadState,
   type IncidentUnreadResponse,
-  isMetricStatus,
   type JournalPage,
   type JournalQuery,
   type JournalTimeline,
@@ -25,6 +23,11 @@ import {
   TIMELINE_BUCKET_SECONDS,
 } from "@ephorate/core";
 import { incompatibleCollectorText, versionIn } from "./remote-version";
+import {
+  isAcknowledgement,
+  isCheckResponse,
+  isStateResponse,
+} from "./state-response";
 import { type openTunnel, SshTunnelError } from "./tunnel";
 
 /** `refused` alone means "is `ephor serve` running there?". */
@@ -508,34 +511,6 @@ export function namesNodesTheOldWay(answer: unknown): boolean {
   );
 }
 
-/** Check the state envelope and the statuses used in fleet summaries. */
-function isStateResponse(value: unknown): value is StateResponse {
-  const candidate = value as { now?: unknown; nodes?: unknown } | null;
-  return (
-    typeof candidate?.now === "number" &&
-    Array.isArray(candidate.nodes) &&
-    candidate.nodes.every(
-      (node: unknown) =>
-        typeof node === "object" &&
-        node !== null &&
-        "status" in node &&
-        isMetricStatus(node.status),
-    )
-  );
-}
-
-export function isCheckResponse(value: unknown): value is CheckResponse {
-  if (!isStateResponse(value)) return false;
-
-  const candidate = value as Partial<CheckResponse>;
-
-  return (
-    typeof candidate.startedAt === "number" &&
-    typeof candidate.complete === "boolean" &&
-    Array.isArray(candidate.pending)
-  );
-}
-
 // A name is the operator's text: `a/b` or `?` must not reshape the route.
 function acknowledgementPath(node: string): string {
   return `/api/nodes/${encodeURIComponent(node)}/ack`;
@@ -556,17 +531,6 @@ function acknowledgementIn(answer: unknown): unknown {
   return typeof answer === "object" && answer !== null
     ? (answer as { acknowledgement?: unknown }).acknowledgement
     : undefined;
-}
-
-function isAcknowledgement(value: unknown): value is Acknowledgement {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { node?: unknown }).node === "string" &&
-    typeof (value as { status?: unknown }).status === "string" &&
-    typeof (value as { since?: unknown }).since === "number" &&
-    typeof (value as { untilOk?: unknown }).untilOk === "boolean"
-  );
 }
 
 async function errorTextIn(response: Response): Promise<string> {

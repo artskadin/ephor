@@ -268,6 +268,68 @@ describe("StatusTable", () => {
   const plain = frame(stateOf(FLEET, FLEET_POINTS), false);
   const lines = plain.split("\n");
 
+  it("neutralizes controls in names, port labels, notes and reasons before styling", () => {
+    const state: StateResponse = {
+      now: NOW,
+      nodes: [
+        {
+          name: "gate\r\u202eA",
+          status: "warn",
+          reachability: "blocked",
+          probes: ["system", "reachability"],
+          metrics: [
+            {
+              metric: "system.ports",
+              probe: "system",
+              status: "ok",
+              severity: "ok",
+              expectedEverySeconds: 30,
+              meta: { listening: ["22\u009b ssh\nextra"] },
+            },
+          ],
+          endpoints: [
+            {
+              name: "vp\u202en",
+              transport: "tcp",
+              destination: "203.0.113.10:443",
+              status: "critical",
+              verdict: "blocked",
+              regions: [],
+            },
+          ],
+          acknowledged: {
+            node: "gate\r\u202eA",
+            status: "warn",
+            since: NOW,
+            untilOk: false,
+            note: "operator\u2029note",
+          },
+          reasons: ["provider\u001b[2J\r\nforged\u2028line"],
+        },
+      ],
+    };
+    const output = frame(state, false);
+    const coloured = frame(state, true);
+
+    expect(output).toContain("! gate  A");
+    expect(output).toContain("22  ssh extra");
+    expect(output).toContain(": operator note");
+    expect(output).toContain("provider [2J  forged line");
+    expect(output).toContain("vp n · TCP");
+    expect(coloured).toContain("\u001b[31mblocked");
+    for (const control of [
+      "\r",
+      "\u009b",
+      "\u202e",
+      "\u2028",
+      "\u2029",
+      "\u001b[2J",
+    ]) {
+      expect(coloured).not.toContain(control);
+    }
+    expect(stripped(coloured)).toBe(output);
+  });
+
   it("distinguishes an absent country, a silent point and an observed failure in plain output", () => {
     const output = frame(
       {
