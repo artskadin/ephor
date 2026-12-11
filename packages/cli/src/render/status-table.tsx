@@ -629,7 +629,7 @@ function coverageText(
   details: DetailsMode,
 ): string {
   return countries
-    .map(({ region, passed, total, required, reported, invalid }) => {
+    .map(({ region, method, passed, total, required, reported, invalid }) => {
       const country = details === "compact" ? region.toUpperCase() : region;
       const control = required ? "" : " (control)";
       const label = `${country}${control}`;
@@ -645,8 +645,10 @@ function coverageText(
         reported === undefined
           ? ""
           : ` (${reported}/${total} ${invalid === undefined ? "reported" : "usable"})`;
-      if (details === "compact")
-        return `${country} ${passed}/${reported ?? total}${invalid === undefined ? "" : " connected"}${control}${coverage}`;
+      if (details === "compact") {
+        const outcome = method === "http" ? " succeeded" : " connected";
+        return `${country} ${passed}/${reported ?? total}${invalid === undefined ? "" : outcome}${control}${coverage}`;
+      }
       return `${label} ${passed}/${reported ?? total} reporting points${coverage}`;
     })
     .join(", ");

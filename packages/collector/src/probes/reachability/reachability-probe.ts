@@ -213,7 +213,7 @@ export class ReachabilityProbe implements Probe<EndpointRun[]> {
                 kind: "bad_response",
                 detail:
                   incomplete.length > 0
-                    ? "check-host.net returned an invalid TCP result"
+                    ? `check-host.net returned an invalid ${endpointTransport(endpoint).toUpperCase()} result`
                     : vantages.length === 0
                       ? "the provider has no points in the configured countries"
                       : "no selected point reported a result",

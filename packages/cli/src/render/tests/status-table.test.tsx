@@ -1200,9 +1200,12 @@ describe("StatusTable compact details", () => {
     expect(compact).toContain("NL (control): no provider points");
   });
 
-  it.each(["full", "compact"] as const)(
-    "shows connected points out of usable results and calls out a rejection (%s)",
-    (details) => {
+  it.each([
+    { transport: "tcp", method: "tcp", outcome: "connected" },
+    { transport: "https", method: "http", outcome: "succeeded" },
+  ] as const)(
+    "shows $transport successes out of usable results and calls out a rejection",
+    ({ transport, method, outcome }) => {
       const state: StateResponse = {
         now: NOW,
         nodes: [
@@ -1216,35 +1219,44 @@ describe("StatusTable compact details", () => {
             endpoints: [
               {
                 ...observation,
+                transport,
+                destination:
+                  transport === "https"
+                    ? "https://example.com/"
+                    : observation.destination,
                 verdict: "unknown",
                 status: "unknown",
                 regions: [
                   {
                     region: "ru",
                     required: true,
-                    method: "tcp",
+                    method,
                     passed: 4,
                     total: 5,
                     reported: 4,
                     invalid: 1,
                   },
-                  ...observation.regions.filter(({ required }) => !required),
+                  ...observation.regions
+                    .filter(({ required }) => !required)
+                    .map((region) => ({ ...region, method })),
                 ],
               },
             ],
           },
         ],
       };
-      const output = frame(state, false, details).replace(/\s+/g, " ");
-      expect(output).toMatch(
-        /ru 4\/4 (?:connected|reporting points) \(4\/5 usable\)/i,
-      );
-      expect(output).toMatch(/de(?: \(control\))? 3\/3/i);
-      expect(output).toContain(
-        "1 RU result rejected: invalid response from check-host",
-      );
-      expect(output).not.toMatch(/ru 4\/5/i);
-      expect(output).not.toContain("Last attempt");
+      const compact = frame(state, false, "compact").replace(/\s+/g, " ");
+      const full = frame(state, false, "full").replace(/\s+/g, " ");
+      expect(compact).toContain(`RU 4/4 ${outcome} (4/5 usable)`);
+      expect(full).toContain("ru 4/4 reporting points (4/5 usable)");
+      for (const output of [compact, full]) {
+        expect(output).toMatch(/de(?: \(control\))? 3\/3/i);
+        expect(output).toContain(
+          "1 RU result rejected: invalid response from check-host",
+        );
+        expect(output).not.toMatch(/ru 4\/5/i);
+        expect(output).not.toContain("Last attempt");
+      }
     },
   );
 

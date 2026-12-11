@@ -17,6 +17,7 @@ export interface ProbeReading {
     | "expected_array"
     | "empty_array"
     | "invalid_entry"
+    | "invalid_flag"
     | "missing_time_or_error"
     | "time_not_number"
     | "invalid_time"

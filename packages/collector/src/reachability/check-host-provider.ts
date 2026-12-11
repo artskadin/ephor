@@ -242,55 +242,65 @@ function toReading(
     };
   }
 
-  switch (method) {
-    case "http":
-      return parseHttp(vantage, raw);
-    case "tcp":
-      return parseTcp(vantage, raw);
-  }
-}
-
-/** `[[1, 0.13, "OK", "200", "ip"]]`; the first field is the success flag. */
-function parseHttp(vantage: Vantage, raw: unknown): ProbeReading {
-  const entry = Array.isArray(raw) ? raw[0] : null;
-
-  if (Array.isArray(entry)) {
-    const [flag, time, error] = entry as unknown[];
-    if (
-      flag === 1 &&
-      typeof time === "number" &&
-      Number.isFinite(time) &&
-      time >= 0
-    ) {
-      return { vantage, method: "http", ok: true, rtt: time };
-    }
-    if (flag === 0 && typeof error === "string" && error.trim() !== "") {
-      return { vantage, method: "http", ok: false, error };
-    }
-  }
-  throw new ProviderResponseError(
-    "check-host.net returned an invalid HTTPS result",
-  );
-}
-
-/** `[{"time": 0.03}]` on success, `[{"error": "..."}]` on failure. */
-function parseTcp(vantage: Vantage, raw: unknown): ProbeReading {
-  const rejected = (
-    invalidReason: NonNullable<ProbeReading["invalidReason"]>,
-  ): ProbeReading => ({
+  const rejected: RejectReading = (invalidReason) => ({
     vantage,
-    method: "tcp",
+    method,
     ok: false,
     observed: false,
     invalidReason,
   });
   if (!Array.isArray(raw)) return rejected("expected_array");
   if (raw.length === 0) return rejected("empty_array");
-  const entry: unknown = raw[0];
+  if (method === "http") {
+    if (raw.length !== 1) return rejected("invalid_entry");
+    return parseHttp(vantage, raw[0], rejected);
+  }
+  return parseTcp(vantage, raw[0], rejected);
+}
+
+type RejectReading = (
+  reason: NonNullable<ProbeReading["invalidReason"]>,
+) => ProbeReading;
+
+function hasErrorText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /[^\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(value)
+  );
+}
+
+/** `[[1, 0.13, "OK", "200", "ip"]]`; the provider decides success. */
+function parseHttp(
+  vantage: Vantage,
+  entry: unknown,
+  rejected: RejectReading,
+): ProbeReading {
+  if (!Array.isArray(entry)) return rejected("invalid_entry");
+  const [flag, time, description] = entry as unknown[];
+  if (flag !== 0 && flag !== 1) return rejected("invalid_flag");
+  if (time !== null && typeof time !== "number")
+    return rejected("time_not_number");
+  if (time !== null && (!Number.isFinite(time) || time < 0))
+    return rejected("invalid_time");
+  if (flag === 0) {
+    if (!hasErrorText(description)) return rejected("invalid_error");
+    return { vantage, method: "http", ok: false, error: description };
+  }
+  if (entry.length > 2 && typeof description !== "string")
+    return rejected("invalid_entry");
+  if (time === null) return rejected("time_not_number");
+  return { vantage, method: "http", ok: true, rtt: time };
+}
+
+/** `[{"time": 0.03}]` on success, `[{"error": "..."}]` on failure. */
+function parseTcp(
+  vantage: Vantage,
+  entry: unknown,
+  rejected: RejectReading,
+): ProbeReading {
   if (!isRecord(entry)) return rejected("invalid_entry");
   if ("error" in entry) {
-    if (typeof entry.error !== "string" || entry.error.trim() === "")
-      return rejected("invalid_error");
+    if (!hasErrorText(entry.error)) return rejected("invalid_error");
     return { vantage, method: "tcp", ok: false, error: entry.error };
   }
   if (!("time" in entry)) return rejected("missing_time_or_error");

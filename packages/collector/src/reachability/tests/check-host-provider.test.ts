@@ -620,6 +620,7 @@ describe("probe", () => {
     { result: [{ time: -0.01 }], reason: "invalid_time" },
     { result: [{ error: null }], reason: "invalid_error" },
     { result: [{ error: " " }], reason: "invalid_error" },
+    { result: [{ error: "\u0000\u200b" }], reason: "invalid_error" },
   ])(
     "marks an invalid TCP point as unobserved: $result",
     async ({ result, reason }) => {
@@ -656,7 +657,7 @@ describe("probe", () => {
     ).rejects.toThrow("check-host.net returned an invalid result response");
   });
 
-  // http is a flat array whose first field is a numeric success flag.
+  // The provider decides success; an HTTP error may have a status and RTT.
   it("reads the numeric flag of an http result", async () => {
     const { provider, requester } = providerWith(
       scriptFor({
@@ -678,14 +679,181 @@ describe("probe", () => {
     });
   });
 
-  it("does not treat a malformed HTTPS result as a failed connection", async () => {
-    const { provider, requester } = providerWith(
-      scriptFor({ ru1: [[1, 0.03]], de1: [{}] }),
-    );
+  it.each([
+    { result: {}, reason: "expected_array" },
+    { result: [], reason: "empty_array" },
+    { result: [{}], reason: "invalid_entry" },
+    {
+      result: [
+        [1, 0.02],
+        [0, 0.03, "Timeout"],
+      ],
+      reason: "invalid_entry",
+    },
+    { result: [null], reason: "invalid_entry" },
+    { result: [["1", 0.02]], reason: "invalid_flag" },
+    { result: [[2, 0.02]], reason: "invalid_flag" },
+    { result: [[1, null]], reason: "time_not_number" },
+    { result: [[1, "0.02"]], reason: "time_not_number" },
+    { result: [[1, -0.02]], reason: "invalid_time" },
+    { result: [[1, Infinity]], reason: "invalid_time" },
+    {
+      result: [[1, 0.01, { message: "unexpected" }, "200", "192.0.2.1"]],
+      reason: "invalid_entry",
+    },
+    { result: [[1, 0.01, null]], reason: "invalid_entry" },
+    { result: [[1, 0.01, 200]], reason: "invalid_entry" },
+    { result: [[0, 0.02, " "]], reason: "invalid_error" },
+    { result: [[0, null, "\u0000", null, null]], reason: "invalid_error" },
+    {
+      result: [[0, null, " \t\u0085\u200b\u202e\u2060\n"]],
+      reason: "invalid_error",
+    },
+    { result: [[0, null, "\ufe0f"]], reason: "invalid_error" },
+    { result: [[0, 0.02, null]], reason: "invalid_error" },
+    { result: [[0, "bad", "Timeout"]], reason: "time_not_number" },
+    { result: [[0, -1, "Timeout"]], reason: "invalid_time" },
+  ])(
+    "rejects only the malformed HTTPS point: $result",
+    async ({ result, reason }) => {
+      const { provider, requester } = providerWith(
+        scriptFor({ ru1: [[1, 0.03]], de1: result }),
+      );
 
-    await expect(
-      provider.probe({ target: HTTPS_TARGET, vantages: VANTAGES, requester }),
-    ).rejects.toThrow("check-host.net returned an invalid HTTPS result");
+      const readings = await provider.probe({
+        target: HTTPS_TARGET,
+        vantages: VANTAGES,
+        requester,
+      });
+      expect(readingFor(readings, "ru1")).toMatchObject({
+        ok: true,
+        method: "http",
+        rtt: 0.03,
+      });
+      expect(readingFor(readings, "de1")).toMatchObject({
+        ok: false,
+        method: "http",
+        observed: false,
+        invalidReason: reason,
+      });
+    },
+  );
+
+  it("keeps a reported HTTPS failure without a time distinct from a missing result", async () => {
+    const { provider, requester } = providerWith(
+      scriptFor({ ru1: [[0, null, "Connection refused"]], de1: null }),
+    );
+    const readings = await provider.probe({
+      target: HTTPS_TARGET,
+      vantages: VANTAGES,
+      requester,
+    });
+    expect(readingFor(readings, "ru1")).toEqual({
+      vantage: VANTAGES[0],
+      method: "http",
+      ok: false,
+      error: "Connection refused",
+    });
+    expect(readingFor(readings, "de1")).toEqual({
+      vantage: VANTAGES[1],
+      method: "http",
+      ok: false,
+      observed: false,
+      error: "no response",
+    });
+  });
+
+  it("reports HTTPS rejections once and keeps only usable observations in country metrics", async () => {
+    const answer = scriptFor({
+      "ru1.node.check-host.net": [[1, 0.02, "Moved Permanently", "301"]],
+      "ru2.node.check-host.net": [[1, "fixture-private"]],
+      "de1.node.check-host.net": [[0, 0.03, "Not Found", "404"]],
+      "pt1.node.check-host.net": [[true, 0.04]],
+    });
+    const { provider, requester } = providerWith((url) =>
+      url.endsWith("/nodes/hosts") ? NODES_RESPONSE : answer(url),
+    );
+    const probe = new ReachabilityProbe({
+      createProvider: () => provider,
+      requesterFor: () => requester,
+    });
+    const logs: string[] = [];
+    const context = {
+      nodeName: "gateway",
+      host: TARGET.host,
+      endpoints: { site: { https: HTTPS_TARGET.url } },
+      logger: createLogger({
+        format: "json",
+        write: (line) => logs.push(line),
+      }),
+      ports: [],
+      startedAt: 10,
+      timeoutMs: 1000,
+      intervalSeconds: 300,
+      settings: { regions: REGIONS },
+    };
+    const outcome = await probe.run(context);
+    if (!outcome.ok) throw new Error("expected a measured HTTPS endpoint");
+    const points = probe.toMetrics(outcome.data, context);
+    expect(
+      points.find(({ metric }) => metric.endsWith(".verdict"))?.meta,
+    ).toMatchObject({
+      verdict: "unknown",
+      regions: [
+        {
+          region: "ru",
+          method: "http",
+          passed: 1,
+          reported: 1,
+          total: 2,
+          invalid: 1,
+        },
+        { region: "de", passed: 0, total: 1 },
+        { region: "pt", passed: 0, reported: 0, total: 1, invalid: 1 },
+      ],
+      reportingPoints: {
+        ru: ["ru1.node.check-host.net"],
+        de: ["de1.node.check-host.net"],
+        pt: [],
+      },
+    });
+    expect(
+      points.find(({ metric }) => metric.endsWith(".ru.http")),
+    ).toMatchObject({
+      value: 1,
+      meta: { rtt: 0.02, reported: 1, total: 2 },
+    });
+    expect(
+      points.find(({ metric }) => metric.endsWith(".pt.http")),
+    ).toBeUndefined();
+    expect(logs).toHaveLength(1);
+    expect(JSON.parse(logs[0] ?? "")).toMatchObject({
+      msg: "reachability measurement incomplete",
+      method: "http",
+      endpoint: "site",
+      countries: [
+        {
+          country: "ru",
+          selected: 2,
+          usable: 1,
+          invalid: 1,
+          rejected: [
+            { point: "ru2.node.check-host.net", reason: "time_not_number" },
+          ],
+        },
+        {
+          country: "pt",
+          selected: 1,
+          usable: 0,
+          invalid: 1,
+          rejected: [
+            { point: "pt1.node.check-host.net", reason: "invalid_flag" },
+          ],
+        },
+      ],
+    });
+    expect(logs[0]).not.toMatch(/https:\/\/|fixture-private/);
+    expect(JSON.stringify(points)).not.toContain("fixture-private");
   });
 
   // A vantage that never reported is not the same as one that reported a

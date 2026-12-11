@@ -267,6 +267,10 @@ function collectorFor(
   storage: SqliteStorage,
   requester: HttpRequester,
   regions = REGIONS,
+  endpoints: NonNullable<ProbeContext["endpoints"]> = {
+    vpn: { tcp: 443 },
+    site: { https: PUBLIC_URL },
+  },
 ) {
   let providerNowMs = 0;
   const registry = new ProbeRegistry();
@@ -292,7 +296,7 @@ function collectorFor(
         {
           name: "gateway",
           host: HOST,
-          endpoints: { vpn: { tcp: 443 }, site: { https: PUBLIC_URL } },
+          endpoints,
         },
       ],
       probes: { reachability: { regions } },
@@ -351,6 +355,187 @@ function checkHostFixture() {
 }
 
 describe("endpoint history in the collector", () => {
+  it.each([
+    {
+      previous: "blocked",
+      invalid: [[1, 0.01, { message: "unexpected" }, "200", "192.0.2.1"]],
+    },
+    { previous: "ok", invalid: [[0, null, "\u0000", null, null]] },
+  ])(
+    "rejects malformed HTTPS descriptions without changing a previous $previous network verdict",
+    async ({ previous, invalid }) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+      const storage = new SqliteStorage(":memory:");
+      const { requester } = checkHostFixture();
+      const success = [[1, 0.01]];
+      let response: unknown = {
+        ru: previous === "ok" ? success : [[0, null, "Connection refused"]],
+        eu: success,
+      };
+      const collector = collectorFor(
+        storage,
+        {
+          async getJson<T>(url: string): Promise<T> {
+            return new URL(url).pathname === "/check-result/http"
+              ? (response as T)
+              : requester.getJson<T>(url);
+          },
+        },
+        REGIONS,
+        { site: { https: PUBLIC_URL } },
+      );
+      const incidents = () =>
+        storage.listIncidents({
+          from: 1_800_000_000,
+          to: 1_800_000_041,
+          limit: 10,
+        });
+      try {
+        await storage.migrate();
+        await collector.runNow().finished;
+        const before = await incidents();
+        expect(before).toHaveLength(previous === "blocked" ? 1 : 0);
+
+        response = { ru: invalid, eu: invalid };
+        clock.mockReturnValue(1_800_000_020_000);
+        await collector.runNow().finished;
+        const points = await storage.latest();
+        const [state] = buildNodeState({
+          nodes: collector.nodes,
+          points,
+          now: Date.now() / 1000,
+        });
+        expect(state?.endpoints).toMatchObject([
+          {
+            verdict: previous,
+            ageSeconds: 20,
+            error:
+              "bad_response: check-host.net returned an invalid HTTPS result",
+            attemptRegions: [
+              { region: "ru", reported: 0, invalid: 1 },
+              { region: "de", reported: 0, invalid: 1 },
+            ],
+          },
+        ]);
+        expect(
+          points.find(({ metric }) => metric === "reachability.up")?.ok,
+        ).toBe(false);
+        const after = await incidents();
+        expect(
+          after
+            .filter(({ subject }) => subject.kind === "network")
+            .map(({ id, state }) => ({ id, state })),
+        ).toEqual(before.map(({ id }) => ({ id, state: "open" })));
+        expect(
+          after.find(({ subject }) => subject.kind === "measurement")?.state,
+        ).toBe("open");
+
+        response = { ru: success, eu: success };
+        clock.mockReturnValue(1_800_000_040_000);
+        await collector.runNow().finished;
+        const final = await incidents();
+        expect(final).toHaveLength(after.length);
+        for (const episode of final) expect(episode.state).toBe("recovered");
+      } finally {
+        clock.mockRestore();
+        await collector.stop();
+        await storage.close();
+      }
+    },
+  );
+
+  it.each(["ok", "blocked"] as const)(
+    "keeps the previous HTTPS verdict %s and network history when no result is usable",
+    async (verdict) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+      const storage = new SqliteStorage(":memory:");
+      const { requester } = checkHostFixture();
+      let malformed = false;
+      const collector = collectorFor(storage, {
+        async getJson<T>(url: string): Promise<T> {
+          if (new URL(url).pathname !== "/check-result/http")
+            return requester.getJson<T>(url);
+          if (malformed) return { ru: [[1, "fixture-private"]], eu: null } as T;
+          return {
+            ru:
+              verdict === "ok" ? [[1, 0.01]] : [[0, 0.02, "Not Found", "404"]],
+            eu: [[1, 0.03]],
+          } as T;
+        },
+      });
+      const incidents = () =>
+        storage.listIncidents({
+          from: 1_800_000_000,
+          to: 1_800_000_021,
+          limit: 10,
+        });
+      try {
+        await storage.migrate();
+        await collector.runNow().finished;
+        const before = await incidents();
+        expect(before).toHaveLength(verdict === "blocked" ? 1 : 0);
+        malformed = true;
+        clock.mockReturnValue(1_800_000_020_000);
+        await collector.runNow().finished;
+
+        const points = await storage.latest();
+        const [state] = buildNodeState({
+          nodes: collector.nodes,
+          points,
+          now: Date.now() / 1000,
+        });
+        expect(state?.endpoints).toMatchObject([
+          { name: "vpn", verdict: "ok", ageSeconds: 0 },
+          {
+            name: "site",
+            verdict,
+            ageSeconds: 20,
+            error:
+              "bad_response: check-host.net returned an invalid HTTPS result",
+            attemptRegions: [
+              { region: "ru", method: "http", reported: 0, invalid: 1 },
+              { region: "de", method: "http", reported: 0 },
+            ],
+          },
+        ]);
+        expect(
+          points.find(({ metric }) => metric === "reachability.up")?.ok,
+        ).toBe(true);
+        const after = await incidents();
+        const network = after.filter(
+          ({ subject }) => subject.kind === "network",
+        );
+        expect(network.map(({ id }) => id)).toEqual(before.map(({ id }) => id));
+        if (verdict === "blocked") expect(network[0]?.state).toBe("open");
+        const measurement = after.find(
+          ({ subject }) => subject.kind === "measurement",
+        );
+        if (!measurement) throw new Error("expected a measurement incident");
+        const episode = await storage.getIncident(measurement.id, {
+          limit: 10,
+        });
+        expect(episode?.events[0]).toMatchObject({
+          kind: "opened",
+          assessment: {
+            evidence: {
+              countries: [
+                { country: "ru", selected: 1, reported: 0, invalid: 1 },
+                { country: "de", selected: 1, reported: 0 },
+              ],
+            },
+          },
+        });
+        expect(JSON.stringify({ points, episode })).not.toContain(
+          "fixture-private",
+        );
+      } finally {
+        clock.mockRestore();
+        await collector.stop();
+        await storage.close();
+      }
+    },
+  );
+
   it.each(["ok", "blocked"] as const)(
     "does not open or recover a network incident on contradictory polls after %s",
     async (verdict) => {
