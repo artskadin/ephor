@@ -74,7 +74,7 @@ export async function loadConfig(
         ? yamlLocation(lineCounter, cause.pos[0])
         : "";
     throw new ConfigError(
-      `Invalid YAML syntax (${printable(path)})${where}`,
+      `Invalid YAML syntax (${escapeConfigDiagnosticText(path)})${where}`,
       path,
     );
   }
@@ -82,7 +82,7 @@ export async function loadConfig(
   for (const warning of warnings) {
     const where = yamlLocation(lineCounter, warning.pos[0]);
     process.stderr.write(
-      `warning: YAML ${warning.code} (${printable(path)})${where}\n`,
+      `warning: YAML ${warning.code} (${escapeConfigDiagnosticText(path)})${where}\n`,
     );
   }
 
@@ -102,9 +102,11 @@ function formatIssues(error: z.ZodError, data: unknown): string {
         ? issue.message.split("\n")
         : [issue.message];
       const body = lines
-        .map((line) => (line === "" ? "" : `    ${printable(line)}`))
+        .map((line) =>
+          line === "" ? "" : `    ${escapeConfigDiagnosticText(line)}`,
+        )
         .join("\n");
-      return `  ${printable(configLocation(issue.path, data))}\n${body}`;
+      return `  ${escapeConfigDiagnosticText(configLocation(issue.path, data))}\n${body}`;
     })
     .join("\n\n");
 }
@@ -120,7 +122,7 @@ function isMultiline(issue: z.ZodError["issues"][number]): boolean {
 
 // Keys and names from the file reach the terminal in paths and messages: a
 // region named with an escape would recolour it, a newline forge a line.
-function printable(text: string): string {
+export function escapeConfigDiagnosticText(text: string): string {
   return [...text]
     .map((character) =>
       isControlCharacter(character)

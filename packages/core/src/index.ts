@@ -78,6 +78,7 @@ export { Duration, formatDuration } from "./config/duration";
 export {
   ConfigError,
   describeIssues,
+  escapeConfigDiagnosticText,
   loadConfig,
   parseConfig,
 } from "./config/load";

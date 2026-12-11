@@ -5,6 +5,7 @@ import {
 } from "@ephorate/core";
 import type { ApiClient } from "../api-client";
 import { UsageError } from "../exit-code";
+import { terminalText } from "../render/journal-text";
 
 const FLAG_BY_FIELD: Readonly<Record<string, string>> = {
   note: "--note",
@@ -65,10 +66,10 @@ export async function runAck(options: AckOptions): Promise<void> {
   const { acknowledgement } = answer;
 
   if (acknowledgement === null) {
-    options.print(`${node} had no acknowledgement`);
+    options.print(`${terminalText(node)} had no acknowledgement`);
   } else if (request === undefined) {
     options.print(
-      `cleared the acknowledgement of ${node} (${acknowledgement.status})` +
+      `cleared the acknowledgement of ${terminalText(node)} (${acknowledgement.status})` +
         noteText(acknowledgement),
     );
   } else {
@@ -86,7 +87,7 @@ function storedText(acknowledgement: Acknowledgement): string {
       : `, ${exactDuration(acknowledgement.until - acknowledgement.since)} at most`;
 
   return (
-    `acknowledged ${acknowledgement.node} (${acknowledgement.status}) ` +
+    `acknowledged ${terminalText(acknowledgement.node)} (${acknowledgement.status}) ` +
     `${lasting}${end}${noteText(acknowledgement)}`
   );
 }
@@ -111,5 +112,7 @@ function exactDuration(seconds: number): string {
 }
 
 function noteText(acknowledgement: Acknowledgement): string {
-  return acknowledgement.note === undefined ? "" : `: ${acknowledgement.note}`;
+  return acknowledgement.note === undefined
+    ? ""
+    : `: ${terminalText(acknowledgement.note)}`;
 }

@@ -18,11 +18,12 @@ export const TOKEN = "0123456789abcdef";
 
 /** A refusal as the real server words it: a status and `{ error }`. */
 interface Refusal {
-  status: 400 | 404 | 409;
+  status: 400 | 404 | 409 | 503;
   error: string;
 }
 
 interface CollectorBehaviour {
+  token?: string | undefined;
   /** What `POST /api/check` answers. */
   check?: CheckResponse | Refusal | undefined;
   /** What `PUT /api/nodes/<name>/ack` answers. */
@@ -76,7 +77,9 @@ export async function collectorOf(
         body,
       });
 
-      if (request.headers.authorization !== `Bearer ${TOKEN}`) {
+      if (
+        request.headers.authorization !== `Bearer ${behaviour.token ?? TOKEN}`
+      ) {
         response.writeHead(401, { "content-type": "application/json" });
         response.end(JSON.stringify({ error: "unauthorized" }));
         return;

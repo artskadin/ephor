@@ -23,6 +23,7 @@ import {
   TIMELINE_BUCKET_SECONDS,
 } from "@ephorate/core";
 import { incompatibleCollectorText, versionIn } from "./remote-version";
+import { terminalText } from "./render/journal-text";
 import {
   isAcknowledgement,
   isCheckResponse,
@@ -42,13 +43,16 @@ type ApiFailure =
   | "incompatible";
 
 export class ApiError extends Error {
+  readonly rejectsCheckSelection: boolean;
+
   constructor(
     readonly failure: ApiFailure,
     message: string,
-    options?: { cause?: unknown },
+    options?: { cause?: unknown; rejectsCheckSelection?: boolean },
   ) {
     super(message, options);
     this.name = "ApiError";
+    this.rejectsCheckSelection = options?.rejectsCheckSelection ?? false;
   }
 }
 
@@ -275,6 +279,7 @@ export class ApiClient {
       tunnel === undefined
         ? deadline
         : AbortSignal.any([deadline, tunnel.agent.signal]);
+    let bodyText: string | undefined;
     let response: Response;
 
     try {
@@ -282,11 +287,12 @@ export class ApiClient {
         authorization: `Bearer ${token}`,
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       });
+      bodyText = body === undefined ? undefined : JSON.stringify(body);
       const request = {
         method,
         headers,
         signal,
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(bodyText === undefined ? {} : { body: bodyText }),
       };
       const url = new URL(`${apiUrl}${path}`);
       response =
@@ -317,18 +323,30 @@ export class ApiClient {
       throw new ApiError(
         "unauthorized",
         tunnel
-          ? `${this.collector()} rejected the token in ${tunnel.tokenSource}: ` +
+          ? `${this.collector()} rejected the token in ${terminalText(tunnel.tokenSource)}: ` +
               "it must be the one `ephor serve` there runs with"
-          : `${this.collector()} rejected the token in ${tokenSource ?? "EPHOR_TOKEN or the token file"}: ` +
+          : `${this.collector()} rejected the token in ${terminalText(tokenSource ?? "EPHOR_TOKEN or the token file")}: ` +
               "it must be the one `ephor serve` runs with",
       );
     }
 
     if (!response.ok) {
+      const detail = await errorTextIn(response);
+      const rejectsCheckSelection =
+        method === "POST" &&
+        path === "/api/check" &&
+        response.status === 400 &&
+        isLegacyCheckRejection(bodyText, detail);
+      const redacted =
+        detail === undefined ? undefined : redactToken(detail, token);
+      const suffix =
+        redacted === undefined
+          ? " with no error text"
+          : `: ${terminalText(redacted)}`;
       throw new ApiError(
         "rejected",
-        `${this.collector()} answered ${response.status}` +
-          `${redactToken(await errorTextIn(response), token)}`,
+        `${this.collector()} answered ${response.status}${suffix}`,
+        { rejectsCheckSelection },
       );
     }
 
@@ -370,7 +388,7 @@ export class ApiClient {
   private collector(): string {
     const { tunnel, apiUrlSource } = this.options;
     return tunnel
-      ? `the collector on ${tunnel.remote}`
+      ? `the collector on ${terminalText(tunnel.remote)}`
       : `the collector at ${this.displayApiUrl}${apiUrlSource === undefined ? "" : ` (${apiUrlSource})`}`;
   }
 
@@ -386,7 +404,7 @@ export class ApiClient {
     if (cause instanceof SshTunnelError) {
       return new ApiError(
         cause.failure,
-        redactToken(cause.message, this.options.token),
+        terminalText(redactToken(cause.message, this.options.token)),
         { cause },
       );
     }
@@ -397,7 +415,7 @@ export class ApiClient {
     ) {
       return new ApiError(
         "refused",
-        `cannot reach ${this.collector()}: ${redactToken(failureText(cause), this.options.token)}. ` +
+        `cannot reach ${this.collector()}: ${terminalText(redactToken(failureText(cause), this.options.token))}. ` +
           "Is `ephor serve` running there?",
         { cause },
       );
@@ -405,7 +423,7 @@ export class ApiClient {
 
     return new ApiError(
       "unreachable",
-      `cannot reach ${this.collector()}: ${redactToken(failureText(cause), this.options.token)}.`,
+      `cannot reach ${this.collector()}: ${terminalText(redactToken(failureText(cause), this.options.token))}.`,
       { cause },
     );
   }
@@ -533,7 +551,7 @@ function acknowledgementIn(answer: unknown): unknown {
     : undefined;
 }
 
-async function errorTextIn(response: Response): Promise<string> {
+async function errorTextIn(response: Response): Promise<string | undefined> {
   try {
     const body: unknown = await response.json();
 
@@ -542,13 +560,29 @@ async function errorTextIn(response: Response): Promise<string> {
       body !== null &&
       typeof (body as { error?: unknown }).error === "string"
     ) {
-      return `: ${(body as { error: string }).error}`;
+      return (body as { error: string }).error;
     }
   } catch {
     // Not JSON: nothing to quote.
   }
 
-  return " with no error text";
+  return undefined;
+}
+
+// Older collectors take one `probe` and reject `probes` and `skip`.
+function isLegacyCheckRejection(
+  bodyText: string | undefined,
+  detail: string | undefined,
+): boolean {
+  const field = /^\(root\): Unrecognized key: "(probes|skip)"$/.exec(
+    detail ?? "",
+  )?.[1];
+  if (field === undefined || bodyText === undefined) return false;
+
+  const sent: unknown = JSON.parse(bodyText);
+  return (
+    typeof sent === "object" && sent !== null && Object.hasOwn(sent, field)
+  );
 }
 
 function isTimeout(error: unknown): boolean {

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { terminalText } from "./render/journal-text";
 
 interface RemoteCommandOptions {
   /** The ssh alias, or `user@host`, of the machine running `ephor serve`. */
@@ -139,8 +140,8 @@ export function runOverSsh(
 /** For ssh's exit 127, the shell's "not found": nvm's PATH is not loaded. */
 export function notOnPathMessage(remote: string, said: string): string {
   return (
-    `ephor or node is not on ${remote}'s PATH for commands run over ` +
-    `ssh (${said}): install ephor there (npm i -g ephorate). With node ` +
+    `ephor or node is not on ${terminalText(remote)}'s PATH for commands run over ` +
+    `ssh (${terminalText(said)}): install ephor there (npm i -g ephorate). With node ` +
     `in a home directory (nvm, a tarball), set its PATH ${BASHRC_FIRST_LINE}`
   );
 }

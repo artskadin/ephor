@@ -179,6 +179,23 @@ function accessFixture(
 }
 
 describe("reviewing SSH access before any write", () => {
+  it("cleans an SSH failure while preparing the collector's key", async () => {
+    const { fixture, save, options, calls } = accessFixture(["paris-monitor"]);
+    fixture.keyError = "remote failure\r\u001b[2K\u2028retry";
+    save();
+
+    await expect(
+      runSetupAccess(options, () => ({
+        ask: async () => "grant",
+        close() {},
+      })),
+    ).rejects.toThrow(
+      "cannot prepare SSH access on bastion: remote failure  [2K retry",
+    );
+
+    expect(calls().at(-1)?.step).toBe("key");
+  });
+
   it("reports the missing collector Include before authorizing any node", async () => {
     const { fixture, save, options, calls } = accessFixture(["paris-monitor"]);
     fixture.keyError =

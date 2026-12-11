@@ -287,7 +287,7 @@ async function giveAccess(
     .replace(/=+$/, "");
   print(`Collector key: SHA256:${fingerprint}`);
   print(
-    `giving ${remote} access to ${targets.map((target) => target.node).join(", ")}`,
+    `giving ${terminalText(remote)} access to ${targets.map((target) => target.node).join(", ")}`,
   );
 
   const authorizations = new Map<string, Authorization>();
@@ -361,7 +361,9 @@ async function askForTargets(
 
   if (result.timedOut) throw new UsageError(noAnswer(`\`${command}\``, remote));
   if (result.code === 255) {
-    throw new UsageError(`cannot reach ${remote} over ssh: ${said}`);
+    throw new UsageError(
+      `cannot reach ${terminalText(remote)} over ssh: ${terminalText(said)}`,
+    );
   }
   if (result.code === 127) throw new UsageError(notOnPathMessage(remote, said));
   // The whole of stderr: commander's "(Did you mean …?)" comes last.
@@ -370,7 +372,8 @@ async function askForTargets(
       `update Ephor on ${terminalText(remote)}: it does not support access-targets`,
     );
   }
-  if (result.code !== 0) throw new UsageError(`on ${remote}: ${said}`);
+  if (result.code !== 0)
+    throw new UsageError(`on ${terminalText(remote)}: ${terminalText(said)}`);
 
   try {
     const { nodes } = TargetsSchema.parse(
@@ -423,9 +426,9 @@ async function collectorKey(
   }
   if (key === undefined) {
     throw new UsageError(
-      `cannot prepare SSH access on ${remote}: ${
-        lastLine(result.stderr) ?? `exit code ${result.code}`
-      }`,
+      `cannot prepare SSH access on ${terminalText(remote)}: ${terminalText(
+        lastLine(result.stderr) ?? `exit code ${result.code}`,
+      )}`,
     );
   }
   return key;
@@ -519,7 +522,7 @@ function loginFailure(
 
 function noAnswer(what: string, host: string): string {
   return (
-    `no answer from ${what} on ${host} within ${STEP_TIMEOUT_MS / 1000} s: ` +
+    `no answer from ${what} on ${terminalText(host)} within ${STEP_TIMEOUT_MS / 1000} s: ` +
     "does a login script there wait for input?"
   );
 }

@@ -561,6 +561,31 @@ describe("ephor check with nothing serving on the remote", () => {
     expect(run.stdout).not.toContain("Welcome");
   });
 
+  it("prefixes and cleans remote check diagnostics, including a partial last line", async () => {
+    const environment = await setup({ withEphor: false });
+    const bin = mkdtempSync(join(tmpdir(), "ephor-check-stderr-"));
+    cleanups.push(async () => rmSync(bin, { recursive: true, force: true }));
+    writeFileSync(
+      join(bin, "ephor"),
+      '#!/bin/sh\nprintf "%s" "$FAKE_CHECK_STDERR" >&2\nexit 127\n',
+      { mode: 0o755 },
+    );
+
+    const run = await ephor(["check", "--plain"], {
+      ...environment,
+      PATH: `${bin}:${environment.PATH}`,
+      FAKE_CHECK_STDERR: "remote diagnostic\r\u001b[2K\nfollow\u202eup",
+    });
+
+    expect(run.code).toBe(2);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain(
+      "bastion: remote diagnostic  [2K\nbastion: follow up\n",
+    );
+    expect(run.stderr).toContain("ssh (follow up): install ephor there");
+    expect(run.stderr.replaceAll("\n", "")).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+  });
+
   // The name reaches the remote shell intact, quote and dash included.
   it("exits 2 with the remote's own words for a node it does not have", async () => {
     const run = await ephor(["check", "--", "-hec'tor"], await setup());
@@ -837,6 +862,48 @@ describe("ephor ack", () => {
 
     expect(run.code).toBe(0);
     expect(JSON.parse(run.stdout)).toEqual({ acknowledgement });
+  });
+
+  it("cleans displayed acknowledgement fields while preserving the name in requests and JSON", async () => {
+    const node = "edge\nwest";
+    const answer = {
+      acknowledgement: {
+        ...acknowledgement,
+        node,
+        note: "ports\r\u001b[2K\nreview\u2028later\u202e",
+      },
+    };
+    const stored = await ackWith([node], { acknowledge: answer });
+    const cleared = await ackWith([node, "--clear"], { unacknowledge: answer });
+    const json = await ackWith([node, "--json"], { acknowledge: answer });
+
+    expect(stored.run.code).toBe(0);
+    expect(stored.run.stdout).toBe(
+      "acknowledged edge west (warn) until its status changes, 3d at most: ports  [2K review later \n",
+    );
+    expect(stored.requests[0]?.url).toBe("/api/nodes/edge%0Awest/ack");
+    expect(cleared.run.code).toBe(0);
+    expect(cleared.run.stdout).toBe(
+      "cleared the acknowledgement of edge west (warn): ports  [2K review later \n",
+    );
+    expect(json.run.code).toBe(0);
+    expect(JSON.parse(json.run.stdout)).toEqual(answer);
+  });
+
+  it("redacts the token and prints rejected API text on one line", async () => {
+    const { run } = await ackWith(["hector"], {
+      acknowledge: {
+        status: 409,
+        error: `denied ${TOKEN}\r\u001b[2K\nremote note\u2028here\u202e`,
+      },
+    });
+
+    expect(run.code).toBe(2);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toMatch(
+      /^the collector at [^\n]+ answered 409: denied \[redacted\] {2}\[2K remote note here \n$/,
+    );
+    expect(run.stderr).not.toContain(TOKEN);
   });
 
   it("clears one, and says which", async () => {

@@ -98,11 +98,7 @@ async function checkThroughDaemon(
   try {
     response = await client.check(options.request);
   } catch (error) {
-    if (
-      error instanceof ApiError &&
-      error.failure === "rejected" &&
-      OLDER_SERVE.test(error.message)
-    ) {
+    if (error instanceof ApiError && error.rejectsCheckSelection) {
       throw new UsageError(await olderServeMessage(client, error.message));
     }
     if (!(error instanceof ApiError && error.failure === "refused")) {
@@ -111,7 +107,7 @@ async function checkThroughDaemon(
 
     if (client.remote !== undefined) {
       options.note(
-        `no \`ephor serve\` on ${client.remote}: ran once there over ssh, nothing recorded`,
+        `no \`ephor serve\` on ${terminalText(client.remote)}: ran once there over ssh, nothing recorded`,
       );
       return checkOverSsh(client.remote, options);
     }
@@ -127,10 +123,6 @@ async function checkThroughDaemon(
 
   return response.complete ? response : awaitPending(client, response, options);
 }
-
-// Measured: an older serve answers 400 `(root): Unrecognized key: "probes"`;
-// it takes one `probe` and nothing else.
-const OLDER_SERVE = /Unrecognized key: "(probes|skip)"/;
 
 async function olderServeMessage(
   client: CollectorClient,
@@ -304,7 +296,8 @@ async function checkOverSsh(
   const result = await runOverSsh({
     remote,
     command,
-    onStderrLine: (line) => options.note(`${remote}: ${line}`),
+    onStderrLine: (line) =>
+      options.note(`${terminalText(remote)}: ${terminalText(line)}`),
   });
 
   if (result.code === 0) {
@@ -320,7 +313,7 @@ async function checkOverSsh(
   // went by above.
   if (result.code === 255) {
     throw new UsageError(
-      `ssh to ${remote} ended with 255: it lost the link, or \`ephor check\` ` +
+      `ssh to ${terminalText(remote)} ended with 255: it lost the link, or \`ephor check\` ` +
         "there was killed",
     );
   }
@@ -333,7 +326,9 @@ async function checkOverSsh(
     throw new UsageError(await olderEphorMessage(remote));
   }
   // Its own words went by above, prefixed.
-  throw new UsageError(`\`ephor check\` on ${remote} exited ${result.code}`);
+  throw new UsageError(
+    `\`ephor check\` on ${terminalText(remote)} exited ${result.code}`,
+  );
 }
 
 const OLDER_EPHOR_THERE = /unknown option '--skip'|unknown probe "[^"]*,/;

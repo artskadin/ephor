@@ -1,5 +1,6 @@
 import { isLoopbackHostname } from "./client-config";
 import { quoteForShell, runOverSsh } from "./remote-command";
+import { terminalText } from "./render/journal-text";
 import { VERSION } from "./version";
 
 /**
@@ -14,7 +15,7 @@ export function versionWarning(
   if (there === here) return undefined;
   const { where, command } = levelling(remote, there, here);
   return (
-    `warning: ${remote} has ephor ${there}, this computer ephor ${here}. ` +
+    `warning: ${terminalText(remote)} has ephor ${there}, this computer ephor ${here}. ` +
     `It works, but keep them the same; update it on ${where}:\n  ${command}`
   );
 }
@@ -123,6 +124,9 @@ export function restartHereLine(
 
 /** Installed but not restarted, a serve there runs the old code. */
 export function restartThereLine(remote: string): string {
+  if (terminalText(remote) !== remote) {
+    return "  log in over SSH and run `systemctl --user restart ephor` if it runs as a service";
+  }
   return `  ssh ${shellWord(remote)} systemctl --user restart ephor     (its service, if it runs as one)`;
 }
 
@@ -153,17 +157,18 @@ export function incompatibilityText(
   there: string | undefined,
   here = VERSION,
 ): string {
+  const remoteText = terminalText(remote);
   if (there === here) {
     return (
-      `${remote} has ephor ${there} as this computer does, yet a different ` +
-      `build. Install this computer's build on ${remote}, then run this again`
+      `${remoteText} has ephor ${there} as this computer does, yet a different ` +
+      `build. Install this computer's build on ${remoteText}, then run this again`
     );
   }
   // A link lost or a timeout reads no version too: no claim which is older.
   const has =
     there === undefined
-      ? `The version of ephor on ${remote} could not be read; this computer has ephor ${here}`
-      : `${remote} has ephor ${there}, this computer ephor ${here}`;
+      ? `The version of ephor on ${remoteText} could not be read; this computer has ephor ${here}`
+      : `${remoteText} has ephor ${there}, this computer ephor ${here}`;
   const { where, command } = levelling(remote, there ?? "0.0.0", here);
   return `${has}. Update it on ${where}, then run this again:\n  ${command}`;
 }
@@ -181,9 +186,13 @@ function levelling(
     };
   }
   // npm sits beside the node that runs ephor there.
+  const remoteText = terminalText(remote);
   return {
-    where: remote,
-    command: `ssh ${shellWord(remote)} npm i -g ephorate@${here}`,
+    where: remoteText,
+    command:
+      remoteText === remote
+        ? `ssh ${shellWord(remote)} npm i -g ephorate@${here}`
+        : `log in over SSH and run \`npm i -g ephorate@${here}\` there`,
   };
 }
 

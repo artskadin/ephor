@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -100,6 +101,8 @@ function withService(
       | "listener-unverified";
     beforeInstall?: "listener-unverified" | "listener-occupied";
     failProof?: boolean;
+    createToken?: boolean;
+    failInit?: boolean;
   } = {},
 ) {
   const bin = directory("ephor-service-fixture-");
@@ -108,6 +111,22 @@ function withService(
     join(bin, "ephor"),
     [
       "#!/bin/sh",
+      ...(options.createToken
+        ? [
+            'if [ "$1" = init ]; then',
+            `  (umask 077; printf '%s\\n' '${TOKEN}' > "$(dirname "$EPHOR_CONFIG")/token") || exit $?`,
+            "fi",
+          ]
+        : []),
+      ...(options.failInit
+        ? [
+            'if [ "$1" = init ]; then',
+            `  printf '%s\\n' 'created ${TOKEN}'`,
+            `  printf '%s\\n' 'remote init could not finish: ${TOKEN}' >&2`,
+            "  exit 1",
+            "fi",
+          ]
+        : []),
       'if [ "$1" = service ]; then',
       options.failure === undefined
         ? `  touch "${installed}" && printf '%s\\n' 'ephor serve runs as a service' 'linger: enabled'; exit $?`
@@ -335,6 +354,69 @@ describe("ephor init --remote", () => {
     });
   });
 
+  it.each([true, false])(
+    "keeps credentials out of a failed remote init (token existed: %s)",
+    async (hasToken) => {
+      const { here, there, environment } = setup({
+        apiPort: await nobodyServing(),
+        token: hasToken,
+      });
+      const run = await ephor(
+        ["init", "--remote", "bastion"],
+        withService(environment, { createToken: !hasToken, failInit: true }),
+      );
+
+      expect(run.code).toBe(2);
+      expect(run.stdout + run.stderr).not.toContain(TOKEN);
+      expect(run.stderr).toBe("`ephor init` on bastion failed (exit code 1)\n");
+      expect(readFileSync(join(there, "token"), "utf8")).toBe(`${TOKEN}\n`);
+      expect(existsSync(join(here, "cli.yaml"))).toBe(false);
+      expect(readFileSync(environment.FAKE_SSH_LOG, "utf8")).not.toContain(
+        "ephor service install",
+      );
+    },
+  );
+
+  it.each([true, false])(
+    "cleans remote setup output and redacts the token (existed before init: %s)",
+    async (hasToken) => {
+      const { here, there, environment } = setup({
+        apiPort: await nobodyServing(),
+        token: hasToken,
+      });
+      const configPath = join(there, "remote config.yaml");
+      renameSync(environment.FAKE_REMOTE_CONFIG, configPath);
+      const run = await ephor(["init", "--remote", "bastion"], {
+        ...withService(environment, {
+          createToken: !hasToken,
+          failure: `service failed\u001b[2K\r ${TOKEN}\u2028next`,
+        }),
+        FAKE_REMOTE_CONFIG: configPath,
+        FAKE_REMOTE_BANNER: `created remote file\r\u202e ${TOKEN}\nremote extra line`,
+      });
+
+      expect(run.code).toBe(2);
+      expect(run.stdout).toContain(
+        "bastion: created remote file   [redacted]\n",
+      );
+      expect(run.stdout).toContain(
+        `bastion: kept ${configPath}: already there`,
+      );
+      expect(run.stdout).toContain("\nbastion: remote extra line\n");
+      expect(run.stdout).toContain(
+        "\nbastion: service failed [2K  [redacted] next\n",
+      );
+      expect(run.stderr).toContain(
+        "not done yet:\n  - ephor serve does not run as a service on bastion\n",
+      );
+      expect((run.stdout + run.stderr).replaceAll("\n", "")).not.toMatch(
+        /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u,
+      );
+      expect(run.stdout + run.stderr).not.toContain(TOKEN);
+      expect(existsSync(join(here, "cli.yaml"))).toBe(false);
+    },
+  );
+
   it.each([
     ["EPHOR_TOKEN", "stale-local-token"],
     ["EPHOR_API_URL", "https://older-collector.example"],
@@ -516,22 +598,66 @@ describe("ephor init --remote", () => {
     },
   );
 
-  it("diagnoses a populated invalid config before trying to start the service", async () => {
-    const { here, there, environment } = setup({ apiPort: 1 });
-    writeFileSync(
-      join(there, "config.yaml"),
-      HECTOR.replace("tcp: 443", "tcp: 0"),
-    );
+  it.each([
+    { scenario: "existing config", copy: false, secret: TOKEN },
+    { scenario: "staged copy", copy: true, secret: TOKEN },
+    {
+      scenario: "existing config with escaped token",
+      copy: false,
+      secret: "escaped\tfixture-token",
+    },
+    {
+      scenario: "staged copy with escaped token",
+      copy: true,
+      secret: "escaped\tfixture-token",
+    },
+    {
+      scenario: "staged copy with local override",
+      copy: true,
+      secret: "fixture-local-api-token",
+      localToken: true,
+    },
+  ])(
+    "keeps indented config diagnostics without the token ($scenario)",
+    async ({ copy, secret, localToken }) => {
+      const { here, there, environment } = setup({
+        apiPort: 1,
+        configMissing: copy,
+      });
+      if (!localToken)
+        writeFileSync(join(there, "token"), `${secret}\n`, { mode: 0o600 });
+      writeFileSync(
+        copy ? environment.EPHOR_CONFIG : environment.FAKE_REMOTE_CONFIG,
+        `${HECTOR.replace("tcp: 443", "tcp: 0")}${JSON.stringify(secret)}: true\n`,
+      );
 
-    const run = await ephor(["init", "--remote", "bastion"], environment);
+      const run = await ephor(["init", "--remote", "bastion"], {
+        ...environment,
+        ...(localToken
+          ? { EPHOR_TOKEN: secret, FAKE_REMOTE_TOKEN: TOKEN }
+          : {}),
+      });
 
-    expect(run.code).toBe(2);
-    expect(run.stderr).toContain("node hector: endpoints.vpn.tcp");
-    expect(readFileSync(environment.FAKE_SSH_LOG, "utf8")).not.toContain(
-      "ephor service install",
-    );
-    expect(() => statSync(join(here, "cli.yaml"))).toThrow();
-  });
+      expect(run.code).toBe(2);
+      expect(run.stderr).toContain(
+        copy
+          ? `cannot copy ${environment.EPHOR_CONFIG} to bastion:`
+          : "invalid config on bastion:",
+      );
+      expect(run.stderr).toContain(
+        "\n    node hector: endpoints.vpn.tcp\n      ",
+      );
+      expect(run.stdout + run.stderr).not.toContain(secret);
+      expect(run.stderr).toContain(
+        '\n    (root)\n      Unrecognized key: "[redacted]"\n',
+      );
+      expect(readFileSync(environment.FAKE_SSH_LOG, "utf8")).not.toContain(
+        "ephor service install",
+      );
+      expect(existsSync(environment.FAKE_REMOTE_CONFIG)).toBe(!copy);
+      expect(existsSync(join(here, "cli.yaml"))).toBe(false);
+    },
+  );
 
   // The API on its default port there: cli.yaml leaves the port out.
   it("leaves the default port out, and reads past a login banner", async () => {

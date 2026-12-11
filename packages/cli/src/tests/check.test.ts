@@ -450,6 +450,88 @@ describe("ephor check through the daemon", () => {
     );
   });
 
+  it.each([
+    ["skip", ["--skip", "system"]],
+    ["probes", ["--probe", "system,reachability"]],
+  ] as const)(
+    "recognizes an older collector when its unknown field %s also matches the token",
+    async (field, args) => {
+      const collector = await collectorOf(stateReportedAt(NOW), {
+        token: field,
+        check: { status: 400, error: `(root): Unrecognized key: "${field}"` },
+      });
+      cleanups.push(collector.close);
+
+      const run = await ephor(["check", ...args], {
+        EPHOR_API_URL: collector.url,
+        EPHOR_TOKEN: field,
+      });
+
+      expect(run.code).toBe(2);
+      expect(run.stderr).toContain('Unrecognized key: "[redacted]"');
+      expect(run.stderr).toContain("takes one --probe and no --skip");
+      expect(
+        collector.requests.map(({ method, url }) => [method, url]),
+      ).toEqual([
+        ["POST", "/api/check"],
+        ["GET", "/api/state"],
+      ]);
+    },
+  );
+
+  it.each([
+    [503, [], '(root): Unrecognized key: "skip"'],
+    [503, ["--skip", "system"], '(root): Unrecognized key: "skip"'],
+    [400, [], '(root): Unrecognized key: "skip"'],
+    [400, ["--skip", "system"], '(root): Unrecognized key: "probes"'],
+    [
+      400,
+      ["--skip", "system"],
+      'upstream error: (root): Unrecognized key: "skip"',
+    ],
+  ] as const)(
+    "does not poll for compatibility after an unrelated %s with args %j",
+    async (status, args, error) => {
+      const collector = await collectorOf(stateReportedAt(NOW), {
+        check: { status, error },
+      });
+      cleanups.push(collector.close);
+
+      const run = await ephor(["check", ...args], {
+        EPHOR_API_URL: collector.url,
+        EPHOR_TOKEN: TOKEN,
+      });
+
+      expect(run.code).toBe(2);
+      expect(
+        collector.requests.map(({ method, url }) => [method, url]),
+      ).toEqual([["POST", "/api/check"]]);
+      expect(run.stderr).toContain(`answered ${status}: ${error}\n`);
+      expect(run.stderr).not.toContain("takes one --probe");
+    },
+  );
+
+  it("does not mistake cleaned rejection text for an old serve", async () => {
+    const collector = await collectorOf(stateReportedAt(NOW), {
+      check: { status: 400, error: '(root): Unrecognized\u2028key: "skip"' },
+    });
+    cleanups.push(collector.close);
+
+    const run = await ephor(["check", "--skip", "system"], {
+      EPHOR_API_URL: collector.url,
+      EPHOR_TOKEN: TOKEN,
+    });
+
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain(
+      'answered 400: (root): Unrecognized key: "skip"\n',
+    );
+    expect(run.stderr).not.toContain("takes one --probe");
+    expect(collector.requests.map(({ method, url }) => [method, url])).toEqual([
+      ["POST", "/api/check"],
+    ]);
+  });
+
   it("runs here, saying so, when nothing listens on the port", async () => {
     const url = await closedPortUrl();
     const token = `${TOKEN}#secret`;

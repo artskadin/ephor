@@ -76,7 +76,10 @@ describe("runCheck against an older serve", () => {
   function olderServe(apiUrl: string): CollectorClient {
     return {
       apiUrl,
-      check: () => Promise.reject(new ApiError("rejected", SAID)),
+      check: () =>
+        Promise.reject(
+          new ApiError("rejected", SAID, { rejectsCheckSelection: true }),
+        ),
       state: () => Promise.resolve({ now: 0, nodes: [], version: "0.0.0-old" }),
     };
   }

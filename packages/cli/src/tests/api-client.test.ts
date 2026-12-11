@@ -1,5 +1,6 @@
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { CheckRequest } from "@ephorate/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { ApiClient, ApiError } from "../api-client";
 import {
@@ -816,6 +817,34 @@ describe("ApiClient.state", () => {
     );
 
     expect(failure.failure).toBe("timeout");
+  });
+});
+
+describe("ApiClient.check", () => {
+  it("uses the request that was sent even if the caller changes it before the reply", async () => {
+    const request: CheckRequest = {};
+    let sent = "";
+    const apiUrl = await serverDoing((response) => {
+      response.req.setEncoding("utf8");
+      response.req.on("data", (chunk: string) => {
+        sent += chunk;
+      });
+      response.req.once("end", () => {
+        request.skip = ["system"];
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({ error: '(root): Unrecognized key: "skip"' }),
+        );
+      });
+    });
+
+    await expect(
+      new ApiClient({ apiUrl, token: TOKEN }).check(request),
+    ).rejects.toMatchObject({
+      failure: "rejected",
+      rejectsCheckSelection: false,
+    });
+    expect(sent).toBe("{}");
   });
 });
 
