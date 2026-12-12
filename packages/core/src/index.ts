@@ -130,6 +130,7 @@ export {
 export type {
   HttpRequester,
   ProbeReading,
+  ReachabilityDeadline,
   ReachabilityMethod,
   ReachabilityProvider,
   ReachabilityRequest,

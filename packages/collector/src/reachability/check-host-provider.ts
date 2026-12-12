@@ -3,6 +3,7 @@ import {
   type HttpRequester,
   hostWithPort,
   type ProbeReading,
+  type ReachabilityDeadline,
   type ReachabilityProvider,
   type ReachabilityRegions,
   type ReachabilityRequest,
@@ -24,7 +25,7 @@ interface CheckHostProviderOptions {
   /** After it, whatever arrived is returned. */
   pollTimeoutMs?: number;
   now?: () => number;
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: typeof sleep;
 }
 
 export class CheckHostProvider implements ReachabilityProvider {
@@ -36,7 +37,7 @@ export class CheckHostProvider implements ReachabilityProvider {
   private readonly pollIntervalMs: number;
   private readonly pollTimeoutMs: number;
   private readonly now: () => number;
-  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly sleep: typeof sleep;
 
   constructor(private readonly options: CheckHostProviderOptions) {
     this.pollIntervalMs = options.pollIntervalMs ?? 3000;
@@ -46,7 +47,11 @@ export class CheckHostProvider implements ReachabilityProvider {
   }
 
   /** Cached: the list changes over days, checks run every few minutes. */
-  async listVantages(requester: HttpRequester): Promise<Vantage[]> {
+  async listVantages(
+    requester: HttpRequester,
+    deadline?: ReachabilityDeadline,
+  ): Promise<Vantage[]> {
+    deadline?.throwIfExpired();
     const cacheTtlMs =
       this.cachedVantages?.length === 0
         ? Math.min(this.options.vantageTtlMs, EMPTY_VANTAGE_TTL_MS)
@@ -60,19 +65,20 @@ export class CheckHostProvider implements ReachabilityProvider {
 
     const response = await requester.getJson<unknown>(
       `${API_BASE}/nodes/hosts`,
+      deadline?.signal,
     );
 
-    this.cachedVantages = this.selectVantages(response);
+    deadline?.throwIfExpired();
+    const selected = this.selectVantages(response);
+    deadline?.throwIfExpired();
+    this.cachedVantages = selected;
     this.cachedAt = this.now();
 
     return this.cachedVantages;
   }
 
-  async probe({
-    target,
-    vantages,
-    requester,
-  }: ReachabilityRequest): Promise<ProbeReading[]> {
+  async probe(request: ReachabilityRequest): Promise<ProbeReading[]> {
+    const { target, vantages, requester, deadline } = request;
     const method = target.method;
     if (vantages.length === 0) return [];
     const hostParam =
@@ -83,9 +89,12 @@ export class CheckHostProvider implements ReachabilityProvider {
       (vantage) => `node=${encodeURIComponent(vantage.id)}`,
     );
 
+    deadline?.throwIfExpired();
     const start = await requester.getJson<unknown>(
       `${API_BASE}/check-${method}?host=${encodeURIComponent(hostParam)}&${nodeParams.join("&")}`,
+      deadline?.signal,
     );
+    deadline?.throwIfExpired();
     const { requestId, accepted } = parseStart(start);
     // An omitted list gives no exclusions. An empty list drops every point.
     const expected = new Set(
@@ -93,20 +102,23 @@ export class CheckHostProvider implements ReachabilityProvider {
         .map(({ id }) => id)
         .filter((id) => accepted === undefined || accepted.has(id)),
     );
-    const raw = await this.pollResults(requester, requestId, expected);
-
-    return vantages.map((vantage) =>
-      toReading(vantage, method, raw.get(vantage.id)),
-    );
+    return this.pollResults(request, requestId, expected);
   }
 
   /** Whatever arrived by the deadline; partial readings carry a verdict. */
   private async pollResults(
-    requester: HttpRequester,
+    request: ReachabilityRequest,
     requestId: string,
     expected: ReadonlySet<string>,
-  ): Promise<Map<string, unknown>> {
-    const deadline = this.now() + this.pollTimeoutMs;
+  ): Promise<ProbeReading[]> {
+    const {
+      requester,
+      deadline: attempt,
+      target,
+      vantages,
+      onPartial,
+    } = request;
+    const pollUntil = this.now() + this.pollTimeoutMs;
     const url = `${API_BASE}/check-result/${encodeURIComponent(requestId)}`;
     // Counted as well as timed: an injected clock and sleep that do not
     // advance together would otherwise spin forever.
@@ -114,22 +126,39 @@ export class CheckHostProvider implements ReachabilityProvider {
       this.pollTimeoutMs / Math.max(this.pollIntervalMs, 1),
     );
     let polls = 0;
+    let hasObservation = false;
     const results = new Map<string, unknown>();
+    const readings = () =>
+      vantages.map((vantage) =>
+        toReading(vantage, target.method, results.get(vantage.id)),
+      );
 
-    while (
-      results.size < expected.size &&
-      this.now() < deadline &&
-      polls < maxPolls
-    ) {
+    while (results.size < expected.size && polls < maxPolls) {
+      attempt?.throwIfExpired();
+      const pollRemaining = pollUntil - this.now();
+      if (pollRemaining <= 0) break;
       polls++;
-      await this.sleep(this.pollIntervalMs);
+      const remaining = attempt?.remainingMs() ?? Infinity;
+      if (hasObservation && this.pollIntervalMs >= remaining) break;
+      // Shorten the first pause only if it would consume the whole budget.
+      // Polling earlier otherwise could miss a result ready at the usual time.
+      const available = Math.min(remaining, pollRemaining);
+      const wait =
+        polls === 1 && this.pollIntervalMs >= available
+          ? Math.floor(available / 2)
+          : Math.min(this.pollIntervalMs, available);
+      if (wait > 0) await this.sleep(Math.ceil(wait), attempt?.signal);
+      attempt?.throwIfExpired();
+      if (this.now() >= pollUntil) break;
 
-      const response = await requester.getJson<unknown>(url);
+      const response = await requester.getJson<unknown>(url, attempt?.signal);
+      attempt?.throwIfExpired();
       if (!isSuccessfulResponse(response))
         throw new ProviderResponseError(
           "check-host.net returned an invalid result response",
         );
 
+      const previousCount = results.size;
       for (const id of expected) {
         if (!Object.hasOwn(response, id)) continue;
         const result = response[id];
@@ -144,9 +173,14 @@ export class CheckHostProvider implements ReachabilityProvider {
           );
         }
       }
+      if (results.size > previousCount && results.size < expected.size) {
+        const partial = readings();
+        hasObservation = partial.some((reading) => reading.observed !== false);
+        onPartial?.(partial);
+      }
     }
 
-    return results;
+    return readings();
   }
 
   private selectVantages(response: unknown): Vantage[] {

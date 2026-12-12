@@ -49,6 +49,22 @@ Keep three separate concepts:
   a sibling's measured success or failure, nor count toward an all-healthy
   summary. System metrics are still collected once per node per system
   run, not once per endpoint.
+- `reachability.timeout` is the budget for one attempt on one node. It
+  includes point discovery, job submission, waits, polling and response
+  bodies for all endpoints in sequence. A slow endpoint can leave later
+  ones without time to run. Those attempts report a timeout; earlier
+  measurements are kept. UDP entries do not start a job.
+  If the usual three-second pause would consume the remaining budget,
+  the first poll waits only half of it. If the attempt expires while
+  waiting for points, usable results still count. With only rejected
+  answers so far, the attempt
+  times out and retains the rejection counts. A complete set of invalid
+  answers is a bad response, not a timeout.
+  A retry gets a fresh budget only when the probe fails with a transient
+  error. A measured sibling prevents replay of the whole batch. For
+  example, `timeout: 60s` and `retries: 1` allow two 60-second attempts
+  with one second between them, independent of the endpoint count.
+  The API wait also accounts for queued work and has its own cap.
 - No provider result is not a failed connection. When some selected
   points report nothing, show coverage separately from success counts.
   Malformed results are measurement errors; a failed retry does not

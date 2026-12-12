@@ -116,6 +116,13 @@ const MAX_PROBE_INTERVAL_SECONDS = Math.floor(
   (Number.MAX_SAFE_INTEGER - 8_640_000_000_000_000 - 1000) / 1000,
 );
 
+const ProbeTimeoutSchema = Duration.pipe(
+  z
+    .int()
+    .positive()
+    .max(Math.floor(Number.MAX_SAFE_INTEGER / 1000)),
+);
+
 // The same keys at both levels. `concurrency` is global-only: it caps a
 // resource shared by every node.
 const baseProbeShape = {
@@ -123,7 +130,7 @@ const baseProbeShape = {
   interval: Duration.pipe(
     z.int().positive().max(MAX_PROBE_INTERVAL_SECONDS),
   ).optional(),
-  timeout: Duration.optional(),
+  timeout: ProbeTimeoutSchema.optional(),
   retries: z.number().int().min(0).optional(),
 } satisfies z.ZodRawShape;
 
@@ -165,7 +172,7 @@ const ProbeDefaultsSchema = z
           "e.g. probes.system:",
       })
       .optional(),
-    timeout: Duration.optional(),
+    timeout: ProbeTimeoutSchema.optional(),
     retries: z.number().int().min(0).optional(),
     interval: z
       .undefined({

@@ -282,7 +282,7 @@ function collectorFor(
           regions: settings.regions,
           vantageTtlMs: 60_000,
           pollIntervalMs: 1,
-          pollTimeoutMs: 2,
+          pollTimeoutMs: 3,
           now: () => providerNowMs,
           sleep: async (ms) => {
             providerNowMs += ms;
@@ -355,6 +355,94 @@ function checkHostFixture() {
 }
 
 describe("endpoint history in the collector", () => {
+  it("records a timed-out sibling without clearing an outage or repeating the completed check", async () => {
+    const now = 1_800_000_000;
+    vi.useFakeTimers({ now: now * 1000 });
+    const storage = new SqliteStorage(":memory:");
+    const { requester } = checkHostFixture();
+    let stalled = false;
+    let stalledPolls = 0;
+    let starts = 0;
+    const collector = collectorFor(storage, {
+      async getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+        const path = new URL(url).pathname;
+        if (path === "/check-tcp") starts++;
+        if (path !== "/check-result/http")
+          return requester.getJson<T>(url, signal);
+        if (stalled) {
+          if (++stalledPolls === 1) return { ru: [{}], eu: null } as T;
+          return new Promise<never>(() => {});
+        }
+        return { ru: [[0, null, "Timeout"]], eu: [[1, 0.02]] } as T;
+      },
+    });
+    try {
+      await storage.migrate();
+      await collector.runNow().finished;
+      await vi.advanceTimersByTimeAsync(20_000);
+      stalled = true;
+      const run = collector.runNow();
+      expect(run.budgetMs).toBe(121_000);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await run.finished;
+      expect(starts).toBe(2);
+      expect(collector.runningTasks).toBe(0);
+      const points = await storage.latest();
+      const [state] = buildNodeState({
+        nodes: collector.nodes,
+        points,
+        now: Date.now() / 1000,
+      });
+      expect(state?.endpoints).toMatchObject([
+        { name: "vpn", verdict: "ok", ageSeconds: 60 },
+        {
+          name: "site",
+          verdict: "blocked",
+          ageSeconds: 80,
+          error: "timeout",
+          attemptRegions: [
+            { region: "ru", reported: 0, invalid: 1 },
+            { region: "de", reported: 0 },
+          ],
+        },
+      ]);
+      expect(
+        points.find(({ metric }) => metric === "reachability.up")?.ok,
+      ).toBe(true);
+      const incidents = await storage.listIncidents({
+        from: now,
+        to: now + 81,
+        limit: 10,
+      });
+      expect(incidents).toHaveLength(2);
+      expect(
+        incidents.find(({ subject }) => subject.kind === "network")?.state,
+      ).toBe("open");
+      const measurement = incidents.find(
+        ({ subject }) => subject.kind === "measurement",
+      );
+      if (!measurement) throw new Error("expected a measurement incident");
+      expect(measurement.state).toBe("open");
+      const episode = await storage.getIncident(measurement.id, { limit: 10 });
+      expect(episode?.events[0]).toMatchObject({
+        kind: "opened",
+        assessment: {
+          evidence: {
+            detail: "timeout",
+            countries: [
+              { country: "ru", reported: 0, invalid: 1 },
+              { country: "de", reported: 0 },
+            ],
+          },
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+      await collector.stop();
+      await storage.close();
+    }
+  });
+
   it.each([
     {
       previous: "blocked",

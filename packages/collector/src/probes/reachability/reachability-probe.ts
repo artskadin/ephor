@@ -11,9 +11,11 @@ import {
   type ProbeDescriptor,
   type ProbeError,
   type ProbeOutcome,
+  type ProbeReading,
   REGION_SETTINGS_EXAMPLE,
   type ReachabilityProvider,
   type ReachabilityRegions,
+  type ReachabilityRequest,
   type ReachabilityResult,
   type ResolvedEndpoint,
   reachabilityRegionScope,
@@ -21,6 +23,7 @@ import {
   resolveEndpoints,
   summarize,
 } from "@ephorate/core";
+import { AttemptDeadline } from "../../reachability/attempt-deadline";
 import { ProviderResponseError } from "../../reachability/provider-response-error";
 import {
   type ReachabilitySettings,
@@ -105,6 +108,7 @@ export class ReachabilityProbe implements Probe<EndpointRun[]> {
   async run(context: ProbeContext): Promise<ProbeOutcome<EndpointRun[]>> {
     const startedAt = Date.now();
     const endpoints = resolveEndpoints(context.host, context.endpoints);
+    const deadline = new AttemptDeadline(context.timeoutMs);
     const fail = (
       error: ProbeError,
       runs?: EndpointRun[],
@@ -148,12 +152,16 @@ export class ReachabilityProbe implements Probe<EndpointRun[]> {
 
       this.provider ??= this.options.createProvider({ ...settings, regions });
 
+      const provider = this.provider;
       const requester = this.options.requesterFor(context);
-      const vantages = await this.provider.listVantages(requester);
+      const vantages = await deadline.run(() =>
+        provider.listVantages(requester, deadline),
+      );
 
       const runs: EndpointRun[] = [];
       for (const endpoint of endpoints) {
-        if (endpoint.target.method === "udp") {
+        const { target } = endpoint;
+        if (target.method === "udp") {
           runs.push({ endpoint, kind: "unsupported" });
           continue;
         }
@@ -162,15 +170,15 @@ export class ReachabilityProbe implements Probe<EndpointRun[]> {
           const readings =
             vantages.length === 0
               ? []
-              : await this.provider.probe({
-                  target: endpoint.target,
+              : await readEndpoint(provider, deadline, {
+                  target,
                   vantages,
                   requester,
                 });
           const result = summarize({
             readings,
             regions,
-            method: endpoint.target.method,
+            method: target.method,
           });
           const coverage = result.regions.map(({ decisive }) => decisive);
           const incomplete = coverage.filter(
@@ -179,7 +187,7 @@ export class ReachabilityProbe implements Probe<EndpointRun[]> {
           if (incomplete.length > 0) {
             context.logger?.warn("reachability measurement incomplete", {
               endpoint: endpoint.name,
-              method: endpoint.target.method,
+              method: target.method,
               countries: incomplete.map(
                 ({ region, reported, total, invalid }) => ({
                   country: region,
@@ -209,15 +217,17 @@ export class ReachabilityProbe implements Probe<EndpointRun[]> {
               endpoint,
               kind: "failed",
               coverage,
-              error: {
-                kind: "bad_response",
-                detail:
-                  incomplete.length > 0
-                    ? `check-host.net returned an invalid ${endpointTransport(endpoint).toUpperCase()} result`
-                    : vantages.length === 0
-                      ? "the provider has no points in the configured countries"
-                      : "no selected point reported a result",
-              },
+              error: deadline.signal.aborted
+                ? { kind: "timeout" }
+                : {
+                    kind: "bad_response",
+                    detail:
+                      incomplete.length > 0
+                        ? `check-host.net returned an invalid ${endpointTransport(endpoint).toUpperCase()} result`
+                        : vantages.length === 0
+                          ? "the provider has no points in the configured countries"
+                          : "no selected point reported a result",
+                  },
             });
             continue;
           }
@@ -227,12 +237,17 @@ export class ReachabilityProbe implements Probe<EndpointRun[]> {
             result,
           });
         } catch (cause) {
-          runs.push({ endpoint, kind: "failed", error: toProbeError(cause) });
+          runs.push({
+            endpoint,
+            kind: "failed",
+            error: toProbeError(cause),
+          });
         }
       }
 
       // A failed endpoint must not discard a sibling's valid measurements.
       if (!runs.some((run) => run.kind === "measured")) {
+        if (deadline.signal.aborted) return fail({ kind: "timeout" }, runs);
         const failure = runs.find((run) => run.kind === "failed");
         if (failure !== undefined) {
           return fail(failure.error, runs);
@@ -241,6 +256,8 @@ export class ReachabilityProbe implements Probe<EndpointRun[]> {
       return { ok: true, data: runs, durationMs: Date.now() - startedAt };
     } catch (cause) {
       return fail(toProbeError(cause));
+    } finally {
+      deadline.dispose();
     }
   }
 
@@ -318,8 +335,35 @@ export class ReachabilityProbe implements Probe<EndpointRun[]> {
   }
 }
 
+async function readEndpoint(
+  provider: ReachabilityProvider,
+  deadline: AttemptDeadline,
+  request: ReachabilityRequest,
+): Promise<ProbeReading[]> {
+  let partial: ProbeReading[] | undefined;
+  try {
+    return await deadline.run(() =>
+      provider.probe({
+        ...request,
+        deadline,
+        onPartial: (readings) => {
+          if (!deadline.signal.aborted && deadline.remainingMs() > 0)
+            partial = readings;
+        },
+      }),
+    );
+  } catch (cause) {
+    // A conflicting response invalidates earlier evidence, unlike a timeout.
+    if (deadline.signal.aborted && cause === deadline.signal.reason && partial)
+      return partial;
+    throw cause;
+  }
+}
+
 // "The service said no" is retried differently from a network failure.
 function toProbeError(cause: unknown): ProbeError {
+  if (cause instanceof Error && cause.name === "TimeoutError")
+    return { kind: "timeout" };
   if (cause instanceof ProviderResponseError) {
     return { kind: "bad_response", detail: cause.message };
   }

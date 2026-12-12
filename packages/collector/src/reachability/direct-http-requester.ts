@@ -4,21 +4,27 @@ import { HttpRequestError, type HttpRequester } from "@ephorate/core";
 export class DirectHttpRequester implements HttpRequester {
   constructor(private readonly timeoutMs = 15_000) {}
 
-  async getJson<T>(url: string): Promise<T> {
+  async getJson<T>(
+    url: string,
+    signal = AbortSignal.timeout(this.timeoutMs),
+  ): Promise<T> {
     let response: Response;
 
     try {
       response = await fetch(url, {
         headers: { Accept: "application/json" },
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal,
       });
     } catch (cause) {
+      signal.throwIfAborted();
       throw new HttpRequestError(url, undefined, failureMessage(cause), {
         cause,
       });
     }
 
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      signal.throwIfAborted();
       throw new HttpRequestError(
         url,
         response.status,
@@ -31,6 +37,7 @@ export class DirectHttpRequester implements HttpRequester {
     try {
       return (await response.json()) as T;
     } catch (cause) {
+      signal.throwIfAborted();
       throw new HttpRequestError(url, response.status, "body is not JSON", {
         cause,
       });
@@ -39,10 +46,5 @@ export class DirectHttpRequester implements HttpRequester {
 }
 
 function failureMessage(cause: unknown): string {
-  // AbortSignal.timeout says only "The operation was aborted".
-  if (cause instanceof Error && cause.name === "TimeoutError") {
-    return "request timed out";
-  }
-
   return cause instanceof Error ? cause.message : String(cause);
 }

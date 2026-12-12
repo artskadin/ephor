@@ -44,6 +44,8 @@ probes:
   # Needs no SSH. TCP and HTTPS checks do not verify a VPN tunnel.
   reachability:
     interval: 5m
+    # One attempt per node: discovery and all sequential endpoints share
+    # this timeout. Each retry starts a new attempt.
     timeout: 60s
     concurrency: 50
 

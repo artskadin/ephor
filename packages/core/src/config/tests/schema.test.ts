@@ -348,6 +348,35 @@ describe("buildConfigSchema", () => {
     },
   );
 
+  it.each([
+    0,
+    "0",
+    "0s",
+    "0m",
+    "0h",
+    "0d",
+    `${"9".repeat(310)}s`,
+    "9007199254741s",
+  ])(
+    "rejects a timeout outside the positive safe millisecond range at every level: %s",
+    (timeout) => {
+      const issues = issuesOf({
+        probeDefaults: { timeout },
+        probes: { reachability: { timeout } },
+        nodes: [
+          {
+            name: "solo",
+            host: "192.0.2.1",
+            probes: { reachability: { timeout } },
+          },
+        ],
+      }).join("\n");
+      expect(issues).toContain("probeDefaults.timeout:");
+      expect(issues).toContain("\nprobes.reachability.timeout:");
+      expect(issues).toContain("nodes.0.probes.reachability.timeout:");
+    },
+  );
+
   it("throws a ConfigError that points at the offending field", () => {
     expect(() => parseUsual({ nodes: [] }, TEST_PROBES, "/etc/x.yaml")).toThrow(
       ConfigError,

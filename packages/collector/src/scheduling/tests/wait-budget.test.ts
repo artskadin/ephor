@@ -96,7 +96,7 @@ describe("waitBudgetMs", () => {
     ).toBe(2 * longest("system"));
   });
 
-  it("allows for each measurable endpoint on the node, not unsupported UDP", () => {
+  it("budgets one attempt per node, including all endpoints, and one pause per retry", () => {
     const task = taskOf("reachability");
     const node = {
       ...task.node,
@@ -110,7 +110,7 @@ describe("waitBudgetMs", () => {
       },
     };
     expect(waitBudgetMs(runOf([{ ...task, node }]), queueOf({}))).toBe(
-      2 * longest("reachability"),
+      60_000 + 1_000 + 60_000,
     );
   });
 

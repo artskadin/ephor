@@ -32,7 +32,7 @@ export type ReachabilityTarget =
 
 /** Injected: where a request originates is not the provider's business. */
 export interface HttpRequester {
-  getJson<T>(url: string): Promise<T>;
+  getJson<T>(url: string, signal?: AbortSignal): Promise<T>;
 }
 
 export class HttpRequestError extends Error {
@@ -47,17 +47,30 @@ export class HttpRequestError extends Error {
   }
 }
 
+/** Shared by discovery and all endpoints in one attempt on one node. */
+export interface ReachabilityDeadline {
+  readonly signal: AbortSignal;
+  remainingMs(): number;
+  throwIfExpired(): void;
+}
+
 export interface ReachabilityRequest {
   target: ReachabilityTarget;
   vantages: readonly Vantage[];
   /** How this particular run reaches the outside world. */
   requester: HttpRequester;
+  deadline?: ReachabilityDeadline;
+  /** Latest completed poll, including unreported points, if a later poll stalls. */
+  onPartial?: (readings: ProbeReading[]) => void;
 }
 
 /** check-host today; readings from several providers merge in `summarize`. */
 export interface ReachabilityProvider {
   readonly id: string;
 
-  listVantages(requester: HttpRequester): Promise<Vantage[]>;
+  listVantages(
+    requester: HttpRequester,
+    deadline?: ReachabilityDeadline,
+  ): Promise<Vantage[]>;
   probe(request: ReachabilityRequest): Promise<ProbeReading[]>;
 }
