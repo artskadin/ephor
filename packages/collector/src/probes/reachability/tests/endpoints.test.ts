@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
 import {
   buildNodeState,
   createLogger,
@@ -12,6 +14,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { Collector } from "../../../collector";
 import { CheckHostProvider } from "../../../reachability/check-host-provider";
+import { DirectHttpRequester } from "../../../reachability/direct-http-requester";
 import { ProviderResponseError } from "../../../reachability/provider-response-error";
 import { SqliteStorage } from "../../../storage/sqlite-storage";
 import { ProbeRegistry } from "../../registry";
@@ -355,6 +358,92 @@ function checkHostFixture() {
 }
 
 describe("endpoint history in the collector", () => {
+  it.each(["/nodes/hosts", "/check-tcp", "/check-result/tcp"])(
+    "keeps the previous verdict and releases the slot on an oversized %s",
+    async (path) => {
+      const { requester } = checkHostFixture();
+      const direct = new DirectHttpRequester();
+      let requests = 0;
+      const server = createServer((_request, response) => {
+        requests++;
+        const body = JSON.stringify({
+          ru: [{ error: "Connection timed out" }],
+          eu: [{ time: 0.02 }],
+          note: "fixture-private",
+        });
+        response.end(body.padEnd(1024 * 1024 + 1));
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("expected a loopback port");
+      const clock = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+      const storage = new SqliteStorage(":memory:");
+      const before = collectorFor(storage, requester);
+      const after = collectorFor(storage, {
+        getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+          return new URL(url).pathname === path
+            ? direct.getJson<T>(
+                `http://127.0.0.1:${address.port}${path}`,
+                signal,
+              )
+            : requester.getJson<T>(url, signal);
+        },
+      });
+      try {
+        await storage.migrate();
+        await before.runNow().finished;
+        clock.mockReturnValue(1_800_000_020_000);
+        await after.runNow().finished;
+        expect(requests).toBe(1);
+        expect(after.runningTasks).toBe(0);
+        expect(after.queueState("reachability")).toMatchObject({
+          active: 0,
+          queued: 0,
+        });
+
+        const points = await storage.latest();
+        const [state] = buildNodeState({
+          nodes: after.nodes,
+          points,
+          now: Date.now() / 1000,
+        });
+        const allFailed = path === "/nodes/hosts";
+        expect(state?.endpoints).toMatchObject([
+          {
+            name: "vpn",
+            verdict: "ok",
+            ageSeconds: 20,
+            error: "bad_response: provider response exceeds 1048576 bytes",
+          },
+          { name: "site", verdict: "ok", ageSeconds: allFailed ? 20 : 0 },
+        ]);
+        expect(
+          points.find(({ metric }) => metric === "reachability.up")?.ok,
+        ).toBe(!allFailed);
+        const incidents = await storage.listIncidents({
+          from: 1_800_000_000,
+          to: 1_800_000_021,
+          limit: 10,
+        });
+        expect(incidents.map(({ subject }) => subject.kind)).toEqual(
+          allFailed ? ["measurement", "measurement"] : ["measurement"],
+        );
+        expect(JSON.stringify({ points, incidents })).not.toContain(
+          "fixture-private",
+        );
+      } finally {
+        clock.mockRestore();
+        server.closeAllConnections();
+        server.close();
+        await before.stop();
+        await after.stop();
+        await storage.close();
+      }
+    },
+  );
+
   it("records a timed-out sibling without clearing an outage or repeating the completed check", async () => {
     const now = 1_800_000_000;
     vi.useFakeTimers({ now: now * 1000 });

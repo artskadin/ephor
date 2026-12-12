@@ -65,6 +65,14 @@ Keep three separate concepts:
   example, `timeout: 60s` and `retries: 1` allow two 60-second attempts
   with one second between them, independent of the endpoint count.
   The API wait also accounts for queued work and has its own cap.
+- The collector accepts up to **1 MiB (1,048,576 bytes) per check-host
+  response** after decompression, including discovery, job submission
+  and each poll. It cancels larger bodies before parsing JSON and reports
+  a measurement error. This is a local memory safeguard, not a provider
+  quota. In a synthetic 2,000-point fixture with IPv6 addresses and
+  three-part locations, compact JSON took 222,904 bytes for discovery,
+  174,938 for job submission, 126,894 for TCP failures and 160,894 for
+  HTTPS successes. The limit leaves over four times the largest sample.
 - No provider result is not a failed connection. When some selected
   points report nothing, show coverage separately from success counts.
   Malformed results are measurement errors; a failed retry does not
