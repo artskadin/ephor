@@ -38,6 +38,32 @@ an event. A failed measurement leaves an observed episode open; returning
 data may update it or confirm recovery. A later breach after recovery is
 a new episode.
 
+For the system probe, the collector accepts up to **512 KiB on stdout**
+and **64 KiB on stderr** per child process, including local Bash, SSH
+and `ssh -G` route inspection. The limits count bytes, even without a
+newline. On overflow the collector stops the process, discards both
+streams and records `system.up: false` with `bad_response`. It does not
+retry that result, fall back to another route, or infer a port or disk
+problem from truncated output.
+
+On POSIX, a local `/bin/sh` supervisor keeps a separate process group
+for each command until both output streams close. On overflow or timeout
+the collector stops that group, including helpers that remain in it after
+the command exits. Existing shared SSH connections and helpers that
+started a separate session are outside the group. On Windows the
+collector stops only the direct child.
+
+The supervisor passes the command and arguments literally. A missing
+command is a launch error. Once the shell finds the executable, it
+reports shell exit statuses, including for a broken script interpreter
+or a command terminated by a signal.
+
+For comparison, a synthetic system snapshot with two traffic readings
+used 543 bytes with three ports and 382,635 bytes with all 65,535 TCP
+ports. An offline `ssh -G -F /dev/null` on macOS (OpenSSH 10.5p1)
+produced 4,502 bytes of settings and 72 bytes of diagnostics. These are
+sample sizes, not limits on a node's inventory.
+
 The key of a network check includes the node name and the entry name,
 transport and actual destination. For system checks, identity includes
 the configured machine: local execution, the SSH alias, or the direct

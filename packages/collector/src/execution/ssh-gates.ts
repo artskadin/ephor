@@ -2,9 +2,10 @@ import type { LogFields, Logger, QueueState, SshQueues } from "@ephorate/core";
 import { BacklogDetector } from "../scheduling/backlog-detector";
 import { ConcurrencyLimiter } from "../scheduling/concurrency-limiter";
 import { resolveSshRoute, type SshInspector, type SshRoute } from "./ssh-route";
+import { CommandOutputLimitError } from "./types";
 
-// Ssh processes on the collector host at once: ~4 MB and three descriptors
-// each, so 50 keeps a 1 GB host and a default `ulimit -n` of 1024 fine.
+// Each SSH run uses three stdio pipes, plus a supervisor pipe on POSIX.
+// At 50 runs this leaves room under a default `ulimit -n` of 1024.
 export const SSH_TOTAL_LIMIT = 50;
 
 // Logins into one sshd at once: refusals begin at twelve against
@@ -80,6 +81,7 @@ export class SshGates {
       resolveSshRoute(targetArgs, this.options.inspect),
     ).catch((cause: unknown): SshRoute => {
       this.routes.delete(key);
+      if (cause instanceof CommandOutputLimitError) throw cause;
 
       if (!this.unresolved.has(key)) {
         this.unresolved.add(key);

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { deferred } from "../../scheduling/tests/deferred";
 import { SSH_PER_DOOR_LIMIT, SSH_TOTAL_LIMIT, SshGates } from "../ssh-gates";
 import type { SshInspector } from "../ssh-route";
+import { CommandOutputLimitError } from "../types";
 
 /** Excerpts of real `ssh -G` output, addresses anonymised; see ssh-route.test.ts. */
 const VIA_BASTION = (host: string) =>
@@ -224,8 +225,30 @@ describe("SshGates", () => {
     expect(sessions.started()).toBe(1);
   });
 
-  // Whatever stopped `ssh -G` stops the ssh itself, in the probe, where it
-  // is reported; the gate must not add a second failure of its own.
+  it("does not bypass an oversized inspection and releases its slot for the next run", async () => {
+    let inspections = 0;
+    let sessions = 0;
+    const gates = new SshGates({
+      inspect: async () => {
+        if (++inspections === 1)
+          throw new CommandOutputLimitError("stdout", 524288);
+        return DIRECT("192.0.2.1");
+      },
+      logger: captureLogs().logger,
+      totalLimit: 1,
+    });
+    const run = () => gates.run(["fixture"], async () => ++sessions);
+    await expect(run()).rejects.toBeInstanceOf(CommandOutputLimitError);
+    expect(sessions).toBe(0);
+    expect(gates.queues()).toMatchObject({
+      processes: { active: 0, queued: 0 },
+      logins: {},
+    });
+    await expect(run()).resolves.toBe(1);
+    expect(inspections).toBe(2);
+  });
+
+  // Ordinary inspection failures are reported by the session itself.
   it("runs the session anyway when the route cannot be resolved, and says so once", async () => {
     const { logger, records } = captureLogs();
     const gates = new SshGates({

@@ -20,3 +20,13 @@ export class CommandTimeoutError extends Error {
     this.name = "CommandTimeoutError";
   }
 }
+
+export class CommandOutputLimitError extends Error {
+  constructor(
+    readonly stream: "stdout" | "stderr",
+    readonly limit: number,
+  ) {
+    super(`${stream} exceeds ${limit} bytes`);
+    this.name = "CommandOutputLimitError";
+  }
+}

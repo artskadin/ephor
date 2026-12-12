@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import {
   buildNodeState,
   createLogger,
@@ -6,9 +9,10 @@ import {
   type ProbeDescriptor,
   parseConfig,
 } from "@ephorate/core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Collector } from "../collector";
 import { SSH_TOTAL_LIMIT } from "../execution/ssh-gates";
+import { createRegistry } from "../probes/create-registry";
 import { ProbeRegistry } from "../probes/registry";
 import { longestRunMs } from "../probes/with-retry";
 import { SqliteStorage } from "../storage/sqlite-storage";
@@ -68,6 +72,128 @@ afterEach(async () => {
 });
 
 describe("Collector.runNow", () => {
+  it.runIf(process.platform !== "win32")(
+    "discards excessive system output, records measurement failures and frees the queues",
+    async () => {
+      const base = tmpdir().includes(delimiter) ? "/tmp" : tmpdir();
+      const root = mkdtempSync(join(base, "ephor-collector-output-"));
+      const calls = join(root, "calls");
+      const logs: string[] = [];
+      try {
+        vi.stubEnv("PATH", root);
+        vi.stubEnv("HOME", root);
+        vi.stubEnv("FIXTURE_NODE", process.execPath);
+        for (const command of ["bash", "ssh"]) {
+          writeFileSync(
+            join(root, command),
+            `#!/bin/sh\nexec "$FIXTURE_NODE" "$HOME/writer.cjs" "$@"\n`,
+            { mode: 0o700 },
+          );
+        }
+        writeFileSync(
+          join(root, "writer.cjs"),
+          `
+const { appendFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+const inspect = args[0] === "-G";
+const local = args[0] === "-s";
+appendFileSync(process.env.HOME + "/calls", JSON.stringify(args) + "\\n");
+if (inspect && args.includes("remote")) {
+  process.stdout.write("hostname 192.0.2.2\\nport 22\\n");
+} else {
+  const snapshot = JSON.stringify({ hostName: "fixture-private", load1: 1, cpuCount: 2,
+    uptimeSeconds: 100, memTotalKb: 100, memAvailableKb: 50, diskTotalBytes: 100,
+    diskUsedBytes: 98, listeningPorts: "", network: null });
+  if (local || inspect) process.stdout.write(snapshot.padEnd(524289));
+  else {
+    process.stdout.write(snapshot);
+    process.stderr.write("fixture-private".padEnd(65537));
+  }
+}
+`,
+        );
+        const registry = createRegistry();
+        const config = parseConfig(
+          {
+            probes: { system: { retries: 1, concurrency: 1 } },
+            thresholds: { "system.disk_percent": { warn: 85, critical: 95 } },
+            nodes: [
+              {
+                name: "here",
+                host: "192.0.2.1",
+                probes: { system: { source: "local" } },
+              },
+              { name: "remote", host: "192.0.2.2", ssh: "remote" },
+              { name: "route", host: "192.0.2.3", ssh: "route" },
+            ],
+          },
+          registry.descriptors(),
+        );
+        storage = new SqliteStorage(":memory:");
+        await storage.migrate();
+        const collector = new Collector({
+          config,
+          registry,
+          storage,
+          logger: createLogger({
+            format: "json",
+            write: (line) => logs.push(line),
+          }),
+        });
+
+        await collector.runNow().finished;
+
+        const points = await storage.latest();
+        expect(points).toHaveLength(3);
+        for (const node of ["here", "remote", "route"]) {
+          expect(points.find((point) => point.node === node)).toMatchObject({
+            metric: "system.up",
+            ok: false,
+            meta: {
+              errorKind: "bad_response",
+              detail:
+                node === "remote"
+                  ? "stderr exceeds 65536 bytes"
+                  : "stdout exceeds 524288 bytes",
+            },
+          });
+        }
+        const incidents = await storage.listIncidents({
+          from: 0,
+          to: Math.floor(Date.now() / 1000) + 1,
+          limit: 10,
+        });
+        expect(incidents.map(({ subject }) => subject.kind)).toEqual([
+          "measurement",
+          "measurement",
+          "measurement",
+        ]);
+        expect(JSON.stringify({ points, incidents, logs })).not.toContain(
+          "fixture-private",
+        );
+        expect(collector.queueState("system")).toMatchObject({
+          active: 0,
+          queued: 0,
+        });
+        expect(collector.sshQueues()).toMatchObject({
+          processes: { active: 0, queued: 0 },
+          logins: {},
+        });
+        const commands = readFileSync(calls, "utf8")
+          .trimEnd()
+          .split("\n")
+          .map((line): string[] => JSON.parse(line));
+        expect(commands).toHaveLength(4);
+        expect(commands.filter((args) => args.includes("route"))).toEqual([
+          expect.arrayContaining(["-G"]),
+        ]);
+      } finally {
+        vi.unstubAllEnvs();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("forces the pairs asked for and settles once they have written", async () => {
     const collector = await collectorOf();
 

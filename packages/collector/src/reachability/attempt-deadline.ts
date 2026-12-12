@@ -1,15 +1,16 @@
 import type { ReachabilityDeadline } from "@ephorate/core";
+import { scheduleExpiry } from "../scheduling/clock";
 
 /** One monotonic clock and cancellation signal per attempt, not per request. */
 export class AttemptDeadline implements ReachabilityDeadline {
   private readonly controller = new AbortController();
   readonly signal = this.controller.signal;
   private readonly expiresAt: number;
-  private timer: NodeJS.Timeout | undefined;
+  private readonly cancelTimer: () => void;
 
   constructor(timeoutMs: number) {
     this.expiresAt = performance.now() + timeoutMs;
-    this.scheduleExpiry();
+    this.cancelTimer = scheduleExpiry(this.expiresAt, () => this.expire());
   }
 
   remainingMs(): number {
@@ -32,7 +33,7 @@ export class AttemptDeadline implements ReachabilityDeadline {
   }
 
   dispose(): void {
-    clearTimeout(this.timer);
+    this.cancelTimer();
   }
 
   throwIfExpired(): void {
@@ -43,19 +44,6 @@ export class AttemptDeadline implements ReachabilityDeadline {
   private expire(): void {
     this.controller.abort(
       new DOMException("Reachability attempt timed out", "TimeoutError"),
-    );
-  }
-
-  private scheduleExpiry(): void {
-    const remaining = this.remainingMs();
-    if (remaining === 0) {
-      this.expire();
-      return;
-    }
-    // Node turns an overflowing timer into a one-millisecond timer.
-    this.timer = setTimeout(
-      () => this.scheduleExpiry(),
-      Math.min(2_147_483_647, Math.ceil(remaining)),
     );
   }
 }

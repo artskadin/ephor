@@ -1,5 +1,26 @@
-import { describe, expect, it } from "vitest";
-import { sleep, systemClock } from "../clock";
+import { describe, expect, it, vi } from "vitest";
+import { scheduleExpiry, sleep, systemClock } from "../clock";
+
+describe("scheduleExpiry", () => {
+  it("rearms a long deadline and lets the caller cancel the next timer", () => {
+    vi.useFakeTimers();
+    try {
+      const expire = vi.fn();
+      const duration = 25 * 86_400_000;
+      const at = performance.now() + duration;
+      const cancel = scheduleExpiry(at, expire);
+      scheduleExpiry(at, expire);
+      vi.advanceTimersByTime(duration - 1);
+      expect(expire).not.toHaveBeenCalled();
+      cancel();
+      vi.advanceTimersByTime(1);
+      expect(expire).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("systemClock", () => {
   it("reads the wall clock in milliseconds", () => {

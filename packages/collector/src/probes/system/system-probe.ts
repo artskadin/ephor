@@ -7,6 +7,7 @@ import type {
   ProbeError,
   ProbeOutcome,
 } from "@ephorate/core";
+import { CommandOutputLimitError } from "../../execution/types";
 import { systemCollectScript, type TrafficBase } from "./collect-script";
 
 /** Written only for a node whose config gives its `bandwidth`. */
@@ -341,6 +342,9 @@ function parseSnapshot(stdout: string): SystemSnapshot {
 }
 
 function toProbeError(cause: unknown): ProbeError {
+  if (cause instanceof CommandOutputLimitError) {
+    return { kind: "bad_response", detail: cause.message };
+  }
   const message = cause instanceof Error ? cause.message : String(cause);
 
   if (cause instanceof Error && cause.name === "CommandTimeoutError") {
