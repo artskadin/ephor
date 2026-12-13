@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import type { Socket } from "node:net";
 import { scheduleExpiry, sleep } from "../scheduling/clock";
 import {
@@ -7,24 +7,32 @@ import {
   CommandTimeoutError,
 } from "./types";
 
+export { CommandOutputLimitError, CommandTimeoutError };
+
 // A snapshot with all 65,535 ports took 382,635 bytes in the fixture.
 const OUTPUT_LIMITS = { stdout: 512 * 1024, stderr: 64 * 1024 };
 const useProcessGroup = process.platform !== "win32";
 
 // Keep the group ID reserved until both pipes drain, even if the command
-// exits and a helper in another session still holds a pipe. Only the
-// supervisor gets fd 3; its EOF releases the supervisor.
+// exits and a helper in another session still holds a pipe. If the owner
+// dies without sending the release line, stop this private group even
+// when the command never reads stdin.
 const SUPERVISE = `
   trap ':' TERM
   if ! command -v "$1" >/dev/null; then
     printf missing >&3
     exit 127
   fi
+  (
+    trap '' TERM
+    read -r release <&3 || kill -KILL 0
+  ) </dev/null >/dev/null 2>&1 &
+  watcher=$!
   "$@" 3<&-
   status=$?
   trap '' TERM
   exec 0<&- 1>&- 2>&-
-  read -r release <&3
+  wait "$watcher"
   exit "$status"
 `;
 
@@ -47,7 +55,70 @@ export async function spawnProcess(
   scriptForStdin: string,
   timeoutMs: number,
 ): Promise<CommandResult> {
-  return new Promise<CommandResult>((resolve, reject) => {
+  const stdout = new ProcessOutput("stdout", OUTPUT_LIMITS.stdout);
+  const stderr = new ProcessOutput("stderr", OUTPUT_LIMITS.stderr);
+  const exitCode = await runProcess(command, args, timeoutMs, (child, stop) => {
+    stdout.capture(child, stop);
+    stderr.capture(child, stop);
+    child.stdin.end(scriptForStdin);
+  });
+  return { stdout: stdout.text(), stderr: stderr.text(), exitCode };
+}
+
+export class ProcessOutput {
+  private bytes: Buffer | undefined;
+  private size = 0;
+
+  constructor(
+    private readonly stream: "stdout" | "stderr",
+    private readonly limit: number,
+  ) {}
+
+  capture(
+    child: ChildProcessWithoutNullStreams,
+    stop: (error: Error) => void,
+  ): void {
+    child[this.stream].on("data", (chunk: Buffer) => {
+      const next = this.size + chunk.byteLength;
+      if (next > this.limit) {
+        stop(new CommandOutputLimitError(this.stream, this.limit));
+        return;
+      }
+      if (!this.bytes) {
+        this.bytes = chunk;
+      } else {
+        if (next > this.bytes.length) {
+          // A fleet response can be large. Grow with it, not with the cap.
+          const capacity = Math.min(
+            this.limit,
+            Math.max(next, this.bytes.length * 2),
+          );
+          const buffer = Buffer.allocUnsafe(capacity);
+          this.bytes.copy(buffer, 0, 0, this.size);
+          this.bytes = buffer;
+        }
+        this.bytes.set(chunk, this.size);
+      }
+      this.size = next;
+    });
+  }
+
+  text(): string {
+    return this.bytes?.toString("utf8", 0, this.size) ?? "";
+  }
+}
+
+/** Owns the local process group for both buffered commands and SSH pipes. */
+export function runProcess(
+  command: string,
+  args: readonly string[],
+  timeoutMs: number | undefined,
+  connect: (
+    child: ChildProcessWithoutNullStreams,
+    stop: (error: Error) => void,
+  ) => void,
+): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
     // On POSIX, detached starts a new session and process group. An
     // existing SSH master stays outside it. Keep the child referenced.
     const child = useProcessGroup
@@ -117,47 +188,24 @@ export async function spawnProcess(
         // The supervisor closes its copies only after the command exits.
         // Commit to completion before giving up ownership of the group.
         cancelTimer();
-        control.end();
+        control.end("done\n");
       };
       child.stdout.once("end", release);
       child.stderr.once("end", release);
     }
 
-    function capture(stream: keyof typeof OUTPUT_LIMITS): () => string {
-      const limit = OUTPUT_LIMITS[stream];
-      let bytes: Buffer | undefined;
-      let size = 0;
-      child[stream].on("error", stop);
-      child[stream].on("data", (chunk: Buffer) => {
-        if (failure) return;
-        if (size + chunk.byteLength > limit) {
-          stop(new CommandOutputLimitError(stream, limit));
-          return;
-        }
-        if (!bytes) {
-          bytes = chunk;
-        } else {
-          if (bytes.length < size + chunk.byteLength) {
-            const buffer = Buffer.allocUnsafe(limit);
-            bytes.copy(buffer, 0, 0, size);
-            bytes = buffer;
-          }
-          bytes.set(chunk, size);
-        }
-        size += chunk.byteLength;
-      });
-      return () => bytes?.toString("utf8", 0, size) ?? "";
-    }
-
-    const stdout = capture("stdout");
-    const stderr = capture("stderr");
+    child.stdout.on("error", stop);
+    child.stderr.on("error", stop);
     child.stdin.on("error", () => {});
     child.on("error", (error) => {
       failure ??= error;
     });
-    const cancelTimer = scheduleExpiry(performance.now() + timeoutMs, () =>
-      stop(new CommandTimeoutError(timeoutMs)),
-    );
+    const cancelTimer =
+      timeoutMs === undefined
+        ? () => {}
+        : scheduleExpiry(performance.now() + timeoutMs, () =>
+            stop(new CommandTimeoutError(timeoutMs)),
+          );
 
     // Keep the concurrency slot until the process has actually exited.
     child.once("close", async (code) => {
@@ -168,13 +216,9 @@ export async function spawnProcess(
         reject(failure);
         return;
       }
-      resolve({
-        stdout: stdout(),
-        stderr: stderr(),
-        exitCode: code ?? -1,
-      });
+      resolve(code ?? -1);
     });
 
-    child.stdin.end(scriptForStdin);
+    connect(child, stop);
   });
 }

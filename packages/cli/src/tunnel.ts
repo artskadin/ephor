@@ -1,9 +1,14 @@
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { Agent, type ClientRequestArgs } from "node:http";
 import { connect, createServer, type Socket } from "node:net";
 import { Duplex, duplexPair } from "node:stream";
+import {
+  CommandOutputLimitError,
+  ProcessOutput,
+  runProcess,
+} from "@ephorate/collector/process";
+import { SSH_STDERR_BYTES } from "./ssh-limits";
 
 export const TUNNEL_LOOPBACK = "127.0.0.1";
 export const INCOMPATIBLE_API_BIND = `api.bind must accept connections to ${TUNNEL_LOOPBACK} for SSH tunneling; use api.bind: ${TUNNEL_LOOPBACK}`;
@@ -21,8 +26,9 @@ export class SshTunnelError extends Error {
   constructor(
     readonly failure: "refused" | "unreachable",
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "SshTunnelError";
   }
 }
@@ -70,7 +76,10 @@ class SshAgent extends Agent {
 
 function openSshStream(options: TunnelOptions): Duplex {
   const { remote, remotePort } = options;
-  const child = spawn(
+  const [stream, pipe] = duplexPair();
+  const diagnostics = new ProcessOutput("stderr", SSH_STDERR_BYTES);
+  let receivedData = false;
+  const finished = runProcess(
     options.command?.file ?? "ssh",
     [
       ...(options.command?.args ?? []),
@@ -105,10 +114,20 @@ function openSshStream(options: TunnelOptions): Duplex {
       "--",
       remote,
     ],
-    { stdio: ["pipe", "pipe", "pipe"] },
+    undefined,
+    (child, stop) => {
+      stream.once("close", () => {
+        stop(new Error("SSH pipe closed"));
+      });
+      diagnostics.capture(child, stop);
+      child.stdout.once("data", () => {
+        receivedData = true;
+      });
+      child.stdout.pipe(pipe, { end: false });
+      pipe.pipe(child.stdin);
+    },
   );
 
-  const [stream, pipe] = duplexPair();
   stream.allowHalfOpen = false;
   // HTTP's agent calls these on pooled connections. SSH owns keepalive
   // and the API's AbortSignal owns the request deadline.
@@ -122,57 +141,46 @@ function openSshStream(options: TunnelOptions): Duplex {
   stream.on("error", () => {});
   stream.once("close", () => {
     pipe.destroy();
-    child.stdin.end();
-    child.kill("SIGTERM");
   });
-  let receivedData = false;
-  child.stdout.on("data", () => {
-    receivedData = true;
-  });
-  child.stdout.on("error", () => {});
-  child.stdout.pipe(pipe, { end: false });
-  // Stdio can fail first; the ssh diagnostic arrives when it closes.
-  child.stdin.on("error", () => {});
-  pipe.pipe(child.stdin);
-
-  let stderr = "";
-  child.stderr.on("error", () => {});
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (text: string) => {
-    stderr = (stderr + text).slice(-16_384);
-  });
-  child.once("error", (error) => {
-    stream.destroy(
-      new SshTunnelError(
-        "unreachable",
-        `cannot run ssh to reach ${remote}: ${error.message}`,
-      ),
-    );
-  });
-  child.once("close", (code) => {
-    if (stream.destroyed) return;
-    if (code === 0) {
-      pipe.end();
-      return;
-    }
-    const refused =
-      !receivedData &&
-      code === 255 &&
-      /(?:^|\n)channel \d+: open failed: connect failed: Connection refused\r?\nstdio forwarding failed\s*$/.test(
-        stderr,
+  void finished.then(
+    (code) => {
+      if (stream.destroyed) return;
+      if (code === 0) {
+        pipe.end();
+        return;
+      }
+      const stderr = diagnostics.text();
+      const refused =
+        !receivedData &&
+        code === 255 &&
+        /(?:^|\n)channel \d+: open failed: connect failed: Connection refused\r?\nstdio forwarding failed\s*$/.test(
+          stderr,
+        );
+      stream.destroy(
+        refused
+          ? new SshTunnelError(
+              "refused",
+              `no \`ephor serve\` on ${remote}: ssh could not connect to port ${remotePort} there`,
+            )
+          : new SshTunnelError(
+              "unreachable",
+              `cannot reach ${remote} over ssh: ${lastLine(stderr) ?? `ssh exited with ${code < 0 ? "a signal" : code}`}`,
+            ),
       );
-    stream.destroy(
-      refused
-        ? new SshTunnelError(
-            "refused",
-            `no \`ephor serve\` on ${remote}: ssh could not connect to port ${remotePort} there`,
-          )
-        : new SshTunnelError(
-            "unreachable",
-            `cannot reach ${remote} over ssh: ${lastLine(stderr) ?? `ssh exited with ${code ?? "a signal"}`}`,
-          ),
-    );
-  });
+    },
+    (error: Error) => {
+      if (stream.destroyed) return;
+      stream.destroy(
+        new SshTunnelError(
+          "unreachable",
+          error instanceof CommandOutputLimitError
+            ? `SSH tunnel ${error.message}`
+            : `cannot run ssh to reach ${remote}: ${error.message}`,
+          { cause: error },
+        ),
+      );
+    },
+  );
   return stream;
 }
 

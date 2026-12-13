@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
   mkdtempSync,
@@ -7,6 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createSocketServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Acknowledgement, CheckResponse } from "@ephorate/core";
@@ -548,6 +550,76 @@ describe("ephor check with nothing serving on the remote", () => {
       "Could not resolve hostname unreachable.test",
     );
   });
+
+  it("does not print even complete stderr lines from an oversized remote check", async () => {
+    const env = await setup();
+    const directory = mkdtempSync(join(tmpdir(), "ephor-large-check-"));
+    cleanups.push(async () =>
+      rmSync(directory, { recursive: true, force: true }),
+    );
+    writeFileSync(
+      join(directory, "ephor"),
+      `#!/bin/sh
+exec "${process.execPath}" -e 'process.stderr.write("fixture-private\\n" + "x".repeat(1048576));'
+`,
+      { mode: 0o700 },
+    );
+    const run = await ephor(["check", "--json"], {
+      ...env,
+      PATH: `${directory}:${env.PATH}`,
+    });
+    expect(run.code).toBe(2);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain("SSH command stderr exceeds 1048576 bytes");
+    expect(run.stderr).not.toContain("fixture-private");
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "stops a remote check ignoring stdin when the CLI is killed",
+    async () => {
+      const env = await setup();
+      const directory = mkdtempSync(join(tmpdir(), "ephor-check-death-"));
+      const server = createSocketServer();
+      cleanups.push(async () => {
+        server.close();
+        rmSync(directory, { recursive: true, force: true });
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("expected a loopback port");
+      writeFileSync(
+        join(directory, "ephor"),
+        `#!/bin/sh
+exec "${process.execPath}" -e '
+  const socket = require("node:net").connect(${address.port}, "127.0.0.1");
+  socket.once("close", () => process.exit(0));
+  setTimeout(() => process.exit(1), 8000);
+'
+`,
+        { mode: 0o700 },
+      );
+      const child = spawn(process.execPath, [BINARY, "check", "--json"], {
+        env: { ...env, PATH: `${directory}:${env.PATH}` },
+        stdio: "ignore",
+      });
+      try {
+        const [socket] = await once(server, "connection", {
+          signal: AbortSignal.timeout(3500),
+        });
+        try {
+          child.kill("SIGKILL");
+          await expect.poll(() => socket.destroyed).toBe(true);
+          await expect.poll(() => fakeSshRunning(fakeSsh)).toBe(0);
+        } finally {
+          socket.destroy();
+        }
+      } finally {
+        child.kill("SIGKILL");
+      }
+    },
+  );
 
   it("draws the table here from the answer, past a login banner", async () => {
     const run = await ephor(["check", "achilles", "--probe", "system"], {

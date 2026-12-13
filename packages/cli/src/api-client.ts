@@ -1,5 +1,6 @@
 import { Agent, request as httpRequest } from "node:http";
 import { Readable } from "node:stream";
+import { CommandOutputLimitError } from "@ephorate/collector/process";
 import {
   type AcknowledgementResponse,
   type AcknowledgeRequest,
@@ -24,6 +25,7 @@ import {
 } from "@ephorate/core";
 import { incompatibleCollectorText, versionIn } from "./remote-version";
 import { terminalText } from "./render/journal-text";
+import { FLEET_RESPONSE_BYTES } from "./ssh-limits";
 import {
   isAcknowledgement,
   isCheckResponse,
@@ -356,6 +358,7 @@ export class ApiClient {
     } catch (cause) {
       // The signal covers the body: a tunnel stalling mid-answer is a timeout.
       if (signal.aborted) throw this.nothingCameBack(signal.reason, timeoutMs);
+      if (cause instanceof ApiError) throw cause;
 
       throw new ApiError(
         "unreachable",
@@ -496,10 +499,40 @@ function requestDirectHttp(
           return;
         }
         const noBody = status === 204 || status === 205 || status === 304;
-        if (noBody) incoming.resume();
-        resolve(
-          new Response(noBody ? null : Readable.toWeb(incoming), { status }),
-        );
+        if (noBody) {
+          // A malformed 205 can carry a never-ending chunked body.
+          if (agent !== DIRECT_HTTP_AGENT) incoming.destroy();
+          else incoming.resume();
+          resolve(new Response(null, { status }));
+          return;
+        }
+        if (agent !== DIRECT_HTTP_AGENT) {
+          // Check before HTTP releases this socket for the next request.
+          let size = 0;
+          incoming.on("data", (chunk: Buffer) => {
+            size += chunk.byteLength;
+            if (size > FLEET_RESPONSE_BYTES) {
+              incoming.destroy(
+                new ApiError(
+                  "bad-answer",
+                  `SSH tunnel response exceeds ${FLEET_RESPONSE_BYTES} bytes`,
+                ),
+              );
+            }
+          });
+          // After headers, the response would only see ECONNRESET.
+          request.once("error", (cause) => {
+            if (
+              cause instanceof SshTunnelError &&
+              cause.cause instanceof CommandOutputLimitError
+            ) {
+              incoming.destroy(
+                new ApiError("unreachable", cause.message, { cause }),
+              );
+            }
+          });
+        }
+        resolve(new Response(Readable.toWeb(incoming), { status }));
       },
     );
     request.once("close", () => signal.removeEventListener("abort", abort));
@@ -562,7 +595,8 @@ async function errorTextIn(response: Response): Promise<string | undefined> {
     ) {
       return (body as { error: string }).error;
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
     // Not JSON: nothing to quote.
   }
 

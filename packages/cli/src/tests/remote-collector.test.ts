@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -48,6 +49,180 @@ function remoteOf(url: string, token = TOKEN) {
 }
 
 describe("RemoteCollector", () => {
+  it("counts stderr across requests, drops a noisy pipe and never replays a POST", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "ephor-tunnel-output-"));
+    cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
+    const log = join(directory, "requests");
+    const state = stateOf({ name: "fixture", status: "ok" });
+    const body = JSON.stringify(state);
+    const reply = `HTTP/1.1 200 OK\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
+    const script = `
+      const { appendFileSync } = require("node:fs");
+      process.on("SIGTERM", () => {});
+      let input = "";
+      process.stdin.on("data", chunk => {
+        input += chunk;
+        if (!input.includes("\\r\\n\\r\\n")) return;
+        const method = input.split(" ")[0];
+        input = "";
+        appendFileSync(process.argv[1], process.pid + " " + method + "\\n");
+        if (method === "POST") {
+          process.stderr.write("!");
+          setTimeout(() => process.exit(255), 5000);
+          return;
+        }
+        process.stderr.write("fixture-private".padEnd(131072), () => process.stdout.write(${JSON.stringify(reply)}));
+      });
+    `;
+    const remote = new RemoteCollector({
+      remote: "fixture",
+      remotePort: 31556,
+      token: TOKEN,
+      tokenSource: "fixture",
+      open: (options) =>
+        openTunnel({
+          ...options,
+          command: { file: process.execPath, args: ["-e", script, "--", log] },
+        }),
+    });
+    cleanups.unshift(() => remote.close());
+    await expect(remote.state()).resolves.toEqual(state);
+    await expect(remote.state()).resolves.toEqual(state);
+    const post = remote.check({ node: "fixture" });
+    const next = remote.state();
+    await expect(post).rejects.toMatchObject({
+      failure: "unreachable",
+      message: "SSH tunnel stderr exceeds 262144 bytes",
+      cause: {
+        name: "SshTunnelError",
+        cause: { name: "CommandOutputLimitError", stream: "stderr" },
+      },
+    });
+    await expect(next).resolves.toEqual(state);
+    const calls = readFileSync(log, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => line.split(" "));
+    expect(calls.map(([, method]) => method)).toEqual([
+      "GET",
+      "GET",
+      "POST",
+      "GET",
+    ]);
+    const processes = calls.map(([pid]) => pid);
+    expect(new Set(processes.slice(0, 3)).size).toBe(1);
+    expect(processes[3]).not.toBe(processes[0]);
+  });
+
+  it.each([200, 503])(
+    "retains the SSH limit failure during an HTTP %i body",
+    async (status) => {
+      const script = `
+      process.stdin.once("data", () => {
+        process.stdout.write("HTTP/1.1 ${status} result\\r\\nContent-Length: 100\\r\\n\\r\\n{", () => {
+          process.stderr.write("fixture-private".padEnd(262145));
+        });
+      });
+    `;
+      const remote = new RemoteCollector({
+        remote: "fixture",
+        remotePort: 31556,
+        token: TOKEN,
+        tokenSource: "fixture",
+        open: (options) =>
+          openTunnel({
+            ...options,
+            command: { file: process.execPath, args: ["-e", script, "--"] },
+          }),
+      });
+      cleanups.unshift(() => remote.close());
+      await expect(remote.state()).rejects.toMatchObject({
+        failure: "unreachable",
+        message: "SSH tunnel stderr exceeds 262144 bytes",
+        cause: {
+          name: "SshTunnelError",
+          cause: { name: "CommandOutputLimitError" },
+        },
+      });
+    },
+  );
+
+  it("closes a 205 with an unfinished body rather than draining it on the only SSH pipe", async () => {
+    const state = stateOf();
+    let responses = 0;
+    const server = createServer((_request, response) => {
+      if (++responses === 1) {
+        response.writeHead(205);
+        response.write("unexpected");
+      } else response.end(JSON.stringify(state));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    cleanups.push(() => closed(server));
+    const remote = remoteOf(
+      `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    );
+    await expect(remote.state()).rejects.toMatchObject({
+      failure: "bad-answer",
+    });
+    await expect(remote.state()).resolves.toEqual(state);
+  });
+
+  it("bounds each tunneled HTTP body, including a chunked error that never ends", async () => {
+    const state = stateOf({ name: "fixture", status: "ok" });
+    const limit = 32 * 1024 * 1024;
+    const block = Buffer.alloc(65536, 32);
+    let responses = 0;
+    let connections = 0;
+    const server = createServer((_request, response) => {
+      responses++;
+      if (responses === 1 || responses === 5) {
+        response.end(JSON.stringify(state));
+        return;
+      }
+      const unfinished = responses === 3;
+      const overflow = responses >= 3;
+      const prefix = Buffer.from(
+        JSON.stringify(unfinished ? { error: "fixture-private" } : state),
+      );
+      if (responses === 4) response.setHeader("Content-Length", limit + 1);
+      response.writeHead(unfinished ? 503 : 200);
+      response.write(prefix);
+      let left = limit - prefix.length + (overflow ? 1 : 0);
+      function write() {
+        while (left > 0) {
+          const bytes = Math.min(left, block.length);
+          left -= bytes;
+          if (!response.write(block.subarray(0, bytes))) {
+            response.once("drain", write);
+            return;
+          }
+        }
+        if (!unfinished) response.end();
+      }
+      write();
+    });
+    server.on("connection", () => connections++);
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    cleanups.push(() => closed(server));
+    const remote = remoteOf(
+      `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    );
+    await expect(remote.state()).resolves.toEqual(state);
+    await expect(remote.state()).resolves.toEqual(state);
+    expect(connections).toBe(1);
+    for (const request of [() => remote.state(), () => remote.check({})]) {
+      await expect(request()).rejects.toMatchObject({
+        failure: "bad-answer",
+        message: `SSH tunnel response exceeds ${limit} bytes`,
+      });
+    }
+    await expect(remote.state()).resolves.toEqual(state);
+    expect(connections).toBe(3);
+    expect(responses).toBe(5);
+  }, 15000);
+
   it("reads and marks the journal through the same tunnel as node state", async () => {
     const event = journalEvent(103);
     const incidentList = {

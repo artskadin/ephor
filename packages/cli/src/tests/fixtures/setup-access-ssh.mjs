@@ -50,3 +50,5 @@ appendFileSync(
 process.exitCode = output === undefined ? 255 : exitCode;
 if (output !== undefined)
   process.stdout.write(step === "verify" ? output : `${output}\n`);
+if (step === "resolve" && fixture.resolveStderr)
+  process.stderr.write(fixture.resolveStderr);

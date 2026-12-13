@@ -396,6 +396,30 @@ the next scheduled check. Reopen `watch` and look for a measurement made
 while you were away. Once you see it, stop the old local `serve` with
 **Ctrl+C** in its terminal so it doesn't run duplicate checks.
 
+#### SSH output limits
+
+The CLI accepts **32 MiB per HTTP response** through the SSH tunnel.
+It counts the body bytes as they arrive, including chunked replies.
+Each new request has its own allowance. SSH diagnostics have a separate
+**256 KiB stderr limit per tunnel process**, including across idle periods
+and repeated `watch` updates.
+
+When running a one-off `check --json` over SSH, the CLI accepts **32 MiB
+on stdout and 1 MiB on stderr**. Other SSH commands, including each
+`ssh -G` inspection during `setup-access`, use **1 MiB on stdout and
+256 KiB on stderr**. These limits include login banners and
+lines without a final newline. The CLI shows remote check diagnostics
+after the command finishes so it can discard both streams on overflow.
+It stops the local SSH process on overflow and does not replay a possibly
+delivered request. A later request can open a fresh tunnel.
+
+These are local safeguards, not node quotas. In an offline fixture,
+2,000 copies of a successful node snapshot (system, TCP and HTTPS)
+used 21,389,010 bytes as pretty JSON and 11,668,982 bytes as compact
+JSON. With 1,000 synthetic nodes, `access-targets` used 44,792 bytes and
+`config explain` 145,978. A check with 50 simulated SSH login failures
+wrote 9,861 bytes of diagnostics.
+
 ### D. Add or edit nodes after the move
 
 **The collector on the bastion reads the bastion's `config.yaml`.** The

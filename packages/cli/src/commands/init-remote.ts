@@ -266,6 +266,7 @@ async function installService(
     timeoutMs: SERVICE_TIMEOUT_MS,
     ssh: options.ssh,
   });
+  if (result.outputLimit) return { kind: "failed", reason: result.stderr };
   const lines = result.stdout
     .trimEnd()
     .split("\n")
@@ -377,6 +378,7 @@ async function copyConfigIfMissing(
     timeoutMs: STEP_TIMEOUT_MS,
     ssh: options.ssh,
   });
+  if (result.outputLimit) throw new UsageError(result.stderr);
   if (result.code !== 0 || result.timedOut) {
     const redactedStderr = redactConfigDiagnostics(
       result.stderr,
@@ -489,6 +491,7 @@ async function runThere(
     ssh: options.ssh,
   });
   if (result.code === 0 && !result.timedOut) return result.stdout;
+  if (result.outputLimit) throw new UsageError(result.stderr);
 
   const isApiAccess = command.startsWith("ephor api-access");
   const exit = `exit code ${result.code}`;

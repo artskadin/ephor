@@ -149,6 +149,7 @@ export async function olderEphorMessage(
     timeoutMs: 30_000,
     ssh,
   });
+  if (asked.outputLimit) return asked.stderr;
   const there = versionIn(asked.stdout.trim().split("\n").at(-1)?.trim());
   return incompatibilityText(remote, there);
 }

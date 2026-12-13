@@ -275,7 +275,7 @@ async function checkHere(options: CheckOptions): Promise<CheckResponse> {
 
 /**
  * `ephor check --json` on the collector's machine, with its config and its
- * keys. Its stderr goes on as it comes: a fleet takes seconds there too.
+ * keys. Only display diagnostics after both streams pass their limits.
  */
 async function checkOverSsh(
   remote: string,
@@ -296,9 +296,12 @@ async function checkOverSsh(
   const result = await runOverSsh({
     remote,
     command,
-    onStderrLine: (line) =>
-      options.note(`${terminalText(remote)}: ${terminalText(line)}`),
+    fleetResponse: true,
   });
+  if (result.outputLimit) throw new UsageError(result.stderr);
+  for (const line of result.stderr.split("\n")) {
+    if (line) options.note(`${terminalText(remote)}: ${terminalText(line)}`);
+  }
 
   if (result.code === 0) {
     const answer = jsonIn(result.stdout);

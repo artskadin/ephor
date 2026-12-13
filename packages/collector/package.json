@@ -4,7 +4,8 @@
   "description": "",
   "main": "./src/index.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./process": "./src/execution/spawn-process.ts"
   },
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",

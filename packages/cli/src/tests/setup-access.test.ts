@@ -130,6 +130,7 @@ function accessFixture(
     nodes,
     authorizations: {} as Record<string, "added" | "present">,
     keyError: "",
+    resolveStderr: "",
     failedLogin: "",
     verificationExit: 0,
     verificationOutput: undefined as string | undefined,
@@ -178,6 +179,64 @@ function accessFixture(
 }
 
 describe("reviewing SSH access before any write", () => {
+  it.each([
+    { stdout: 1048576, stderr: 262144, error: undefined },
+    { stdout: 1048577, stderr: 0, error: "stdout exceeds 1048576 bytes" },
+    { stdout: 128, stderr: 262145, error: "stderr exceeds 262144 bytes" },
+  ])(
+    "checks ssh -G before requesting inventory (stdout: $stdout, stderr: $stderr)",
+    async ({ stdout, stderr, error }) => {
+      const { fixture, save, options, calls, output } = accessFixture([], []);
+      // The fixture adds one LF to stdout. Stderr has no newline.
+      fixture.destinations.bastion =
+        `${fixture.destinations.bastion}\nfixture-private`.padEnd(
+          stdout - 1,
+          "x",
+        );
+      if (stderr) fixture.resolveStderr = "fixture-private".padEnd(stderr, "x");
+      save();
+      const attempt = runSetupAccess(
+        { ...options, nodes: [], all: true },
+        () => ({
+          ask: async () => {
+            throw new Error("unexpected prompt");
+          },
+          close() {},
+        }),
+      );
+      await expect(attempt).rejects.toMatchObject({
+        name: "UsageError",
+        message: error
+          ? `bastion: ssh -G ${error}`
+          : "no node on bastion needs SSH access: nothing to set up",
+      });
+      expect(calls().map(({ step }) => step)).toEqual(
+        error ? ["resolve"] : ["resolve", "inventory"],
+      );
+      expect(output).toEqual([]);
+    },
+  );
+
+  it("stops before the second inventory read if ssh -G overflows after review", async () => {
+    const { fixture, save, options, calls } = accessFixture(["paris-monitor"]);
+    await expect(
+      runSetupAccess(options, () => ({
+        ask: async () => {
+          fixture.resolveStderr = "x".repeat(262145);
+          save();
+          return "grant";
+        },
+        close() {},
+      })),
+    ).rejects.toThrow("bastion: ssh -G stderr exceeds 262144 bytes");
+    expect(calls().map(({ step, target }) => [step, target])).toEqual([
+      ["resolve", "bastion"],
+      ["inventory", "bastion"],
+      ["resolve", "paris-monitor"],
+      ["resolve", "bastion"],
+    ]);
+  });
+
   it("cleans an SSH failure while preparing the collector's key", async () => {
     const { fixture, save, options, calls } = accessFixture(["paris-monitor"]);
     fixture.keyError = "remote failure\r\u001b[2K\u2028retry";

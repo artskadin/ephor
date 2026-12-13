@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { createRegistry } from "@ephorate/collector";
@@ -24,6 +23,7 @@ import {
   notOnPathMessage,
   quoteForShell,
   runOverSsh,
+  runSshProcess,
   type SshDestination,
 } from "../remote-command";
 import { terminalText } from "../render/journal-text";
@@ -490,6 +490,7 @@ async function install(
     ssh,
     command: `sh -c ${quoteForShell(installScript(reached))}`,
   });
+  if (result.outputLimit) return { results: [], failure: result.stderr };
   const results = verifiedIn(result.stdout);
   if (result.code === 0) return { results };
   const failure =
@@ -531,15 +532,16 @@ async function resolveDirectDestination(
   alias: string,
   ssh = "ssh",
 ): Promise<SshDestination> {
-  const config = await new Promise<string>((resolve) => {
-    execFile(
-      ssh,
-      ["-G", "-o", "ForwardAgent=no", "--", alias],
-      { timeout: STEP_TIMEOUT_MS },
-      (error, stdout) => resolve(error === null ? stdout : ""),
+  const result = await runSshProcess(
+    ["-G", "-o", "ForwardAgent=no", "--", alias],
+    { ssh, timeoutMs: STEP_TIMEOUT_MS },
+  );
+  if (result.outputLimit)
+    throw new UsageError(
+      `${terminalText(alias)}: ssh -G ${result.outputLimit.message}`,
     );
-  });
-  const destination = destinationIn(config);
+  const destination =
+    result.code === 0 ? destinationIn(result.stdout) : undefined;
   if (!destination)
     throw new UsageError(
       `${terminalText(alias)}: ssh -G did not return a valid destination`,
