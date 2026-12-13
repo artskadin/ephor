@@ -60,6 +60,7 @@ function worldOf(
     now: () => NOW,
     forceRun: (node, probe) => ({
       ...scheduler.runNow(node, probe),
+      collectorId: "fixture",
       budgetMs: 60_000,
     }),
   };

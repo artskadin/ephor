@@ -1,12 +1,12 @@
 import type { Logger, QueueState } from "@ephorate/core";
 import { BacklogDetector } from "./backlog-detector";
 import { ConcurrencyLimiter } from "./concurrency-limiter";
-import type { Task } from "./scheduler";
+import type { Task, TaskResult } from "./scheduler";
 
 interface TaskExecutorOptions {
   concurrencyByProbe: ReadonlyMap<string, number>;
   handler: (task: Task) => Promise<void>;
-  onTaskFinished: (task: Task) => void;
+  onTaskFinished: (task: Task, result: TaskResult) => void;
   logger: Logger;
 }
 
@@ -33,13 +33,15 @@ export class TaskExecutor {
           probe: task.probeName,
           node: task.node.config.name,
         });
-        this.options.onTaskFinished(task);
+        this.options.onTaskFinished(task, "unrecorded");
         continue;
       }
 
+      let result: TaskResult = "recorded";
       void queue.limiter
         .run(() => this.options.handler(task))
         .catch((cause: unknown) => {
+          result = "unrecorded";
           this.options.logger.error("unhandled error while running a probe", {
             probe: task.probeName,
             node: task.node.config.name,
@@ -48,7 +50,7 @@ export class TaskExecutor {
         })
         .finally(() => {
           queue.backlog.observe(queue.limiter.state());
-          this.options.onTaskFinished(task);
+          this.options.onTaskFinished(task, result);
         });
 
       touched.add(queue);

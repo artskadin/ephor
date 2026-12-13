@@ -675,6 +675,47 @@ describe("ApiClient.state", () => {
     });
   });
 
+  it.each([
+    ["no remaining task", []],
+    ["unknown node", [{ node: "other", probe: "system" }]],
+    ["unselected probe", [{ node: "achilles", probe: "reachability" }]],
+    ["duplicate pair", Array(2).fill({ node: "achilles", probe: "system" })],
+  ])("rejects a pending task list with %s", async (_issue, pairs) => {
+    const url = await serverAnswering(
+      200,
+      JSON.stringify({
+        ...stateOf({ name: "achilles", status: "ok" }),
+        startedAt: NOW,
+        complete: false,
+        pending: ["achilles"],
+        pendingTasks: { collectorId: "first", sequence: 1, pairs },
+      }),
+    );
+    const client = new ApiClient({ apiUrl: url, token: TOKEN });
+    await expect(client.check({ probe: "system" })).rejects.toMatchObject({
+      failure: "bad-answer",
+    });
+  });
+
+  it.each([null, -1, 0, 1.5, "1"])(
+    "rejects invalid check progress sequence %s",
+    async (sequence) => {
+      const url = await serverAnswering(
+        200,
+        JSON.stringify({
+          ...stateOf({ name: "achilles", status: "ok" }),
+          checkProgress: {
+            collectorId: "first",
+            completed: [{ node: "achilles", probe: "system", sequence }],
+          },
+        }),
+      );
+      await expect(
+        new ApiClient({ apiUrl: url, token: TOKEN }).state(),
+      ).rejects.toMatchObject({ failure: "bad-answer" });
+    },
+  );
+
   it("accepts an unknown string reason for a skipped check", async () => {
     const answer = {
       ...stateOf(),

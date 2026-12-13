@@ -14,6 +14,22 @@ export interface StateResponse {
    * None from a check run in the client's own process.
    */
   version?: string | undefined;
+  /** Latest forced run finished for each pair, scoped to this daemon. */
+  checkProgress?: CheckProgress;
+}
+
+interface CheckPair {
+  node: string;
+  probe: string;
+}
+
+export interface CheckProgress {
+  collectorId: string;
+  completed: (CheckPair & {
+    sequence: number;
+    /** A missing write breaks proof for this and earlier requests. */
+    unrecordedThrough?: number;
+  })[];
 }
 
 /** How busy one limit is: a probe's concurrency, ssh processes, one sshd. */
@@ -62,12 +78,18 @@ export interface RemovedAcknowledgementResponse {
 
 /** The state after a forced run; blocks at most `CHECK_MAX_WAIT_SECONDS`. */
 export interface CheckResponse extends StateResponse {
-  /** Unix seconds before the run was forced: later values are this run's. */
+  /** Unix seconds before the run was forced, not a run identifier. */
   startedAt: number;
   /** Every forced pair finished before the cap; a failed probe counts. */
   complete: boolean;
-  /** Forced pairs still running. Poll `/api/state`, never post again. */
+  /** Node names, retained for older clients. */
   pending: string[];
+  /** Only on a capped run. Poll `/api/state`, never post again. */
+  pendingTasks?: {
+    collectorId: string;
+    sequence: number;
+    pairs: CheckPair[];
+  };
   /** Asked for, but off on these nodes. A serve before it sends none. */
   notRun?: ProbeNotRun[] | undefined;
 }

@@ -1,8 +1,13 @@
-import { createLogger } from "@ephorate/core";
-import { describe, expect, it } from "vitest";
+import {
+  CHECK_MAX_WAIT_SECONDS,
+  type CheckResponse,
+  createLogger,
+} from "@ephorate/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api-client";
 import { type CollectorClient, runCheck } from "../commands/check";
 import { UsageError } from "../exit-code";
+import { NOW, stateOf } from "./test-server";
 
 /**
  * The one decision the binary tests cannot reach without a network: a
@@ -19,7 +24,10 @@ function refusingClient(apiUrl: string): CollectorClient {
   };
 }
 
-async function checkWith(client: CollectorClient): Promise<string[]> {
+async function checkWith(
+  client: CollectorClient,
+  print: (line: string) => void = () => undefined,
+): Promise<string[]> {
   const notes: string[] = [];
 
   await runCheck({
@@ -29,12 +37,117 @@ async function checkWith(client: CollectorClient): Promise<string[]> {
     json: true,
     colour: false,
     logger: createLogger({ write: () => undefined }),
-    print: () => undefined,
+    print,
     note: (line) => notes.push(line),
   });
 
   return notes;
 }
+
+describe("waiting for forced tasks", () => {
+  const state = stateOf({ name: "achilles", status: "ok" });
+  const system = { node: "achilles", probe: "system" };
+  const reachability = { node: "achilles", probe: "reachability" };
+  const pendingTasks = {
+    collectorId: "first",
+    sequence: 4,
+    pairs: [system, reachability],
+  };
+  const client = (read: CollectorClient["state"]): CollectorClient => ({
+    apiUrl: "http://127.0.0.1:31556",
+    check: vi.fn(async () => ({
+      ...state,
+      startedAt: NOW,
+      complete: false,
+      pending: ["achilles"],
+      pendingTasks,
+    })),
+    state: read,
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each(["restarted", "lost progress", "stopped"])(
+    "does not claim completion when the collector %s",
+    async (reason) => {
+      vi.useFakeTimers();
+      const collector = client(async () => {
+        if (reason === "stopped")
+          throw new ApiError("refused", "collector stopped");
+        if (reason === "lost progress") return state;
+        return {
+          ...state,
+          checkProgress: {
+            collectorId: "second",
+            completed: pendingTasks.pairs.map((pair) => ({
+              ...pair,
+              sequence: 5,
+            })),
+          },
+        };
+      });
+      const print = vi.fn();
+      const failure = expect(checkWith(collector, print)).rejects.toThrow(
+        reason === "stopped"
+          ? "collector stopped"
+          : "cannot confirm completion",
+      );
+      await vi.runAllTimersAsync();
+      await failure;
+      expect(print).not.toHaveBeenCalled();
+      expect(collector.check).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("does not attribute another request's result to a lost write", async () => {
+    vi.useFakeTimers();
+    const collector = client(async () => ({
+      ...state,
+      checkProgress: {
+        collectorId: "first",
+        completed: [
+          { ...system, sequence: 4 },
+          { ...reachability, sequence: 5, unrecordedThrough: 4 },
+        ],
+      },
+    }));
+    const failure = expect(checkWith(collector)).rejects.toThrow(
+      "could not record",
+    );
+    await vi.runAllTimersAsync();
+    await failure;
+    expect(collector.check).toHaveBeenCalledOnce();
+  });
+
+  it("aborts an outstanding poll at the deadline and retains just the unfinished pair", async () => {
+    vi.useFakeTimers();
+    const print = vi.fn();
+    let active: AbortSignal | undefined;
+    const collector = client(async (signal) => {
+      const completed = [{ ...system, sequence: 4 }];
+      if (active) {
+        await new Promise<void>((resolve) =>
+          signal?.addEventListener("abort", () => resolve(), { once: true }),
+        );
+        completed.push({ ...reachability, sequence: 4 });
+      }
+      active = signal;
+      return { ...state, checkProgress: { collectorId: "first", completed } };
+    });
+    const notes = checkWith(collector, print);
+    await vi.advanceTimersByTimeAsync(CHECK_MAX_WAIT_SECONDS * 1000);
+    expect(active?.aborted).toBe(true);
+    expect(await notes).toContainEqual(expect.stringContaining("incomplete"));
+    expect(collector.check).toHaveBeenCalledOnce();
+    const answer = JSON.parse(print.mock.calls[0]?.[0]) as CheckResponse;
+    expect(answer).toMatchObject({
+      complete: false,
+      pending: ["achilles"],
+      pendingTasks: { ...pendingTasks, pairs: [reachability] },
+    });
+  });
+});
 
 describe("runCheck with a failed connection", () => {
   it("does not run it again if the remote request may have arrived", async () => {

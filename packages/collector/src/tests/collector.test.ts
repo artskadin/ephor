@@ -208,6 +208,28 @@ if (inspect && args.includes("remote")) {
     expect(run.unfinished()).toEqual([]);
   });
 
+  it("does not let a later forced check cover a failed write", async () => {
+    const collector = await collectorOf();
+    if (!storage) throw new Error("expected fixture storage");
+    vi.spyOn(storage, "write").mockRejectedValueOnce(new Error("write failed"));
+    const failed = collector.runNow("pupa");
+    await failed.finished;
+    expect(failed.unfinished).toThrow("could not confirm storage");
+
+    const next = collector.runNow("pupa");
+    await next.finished;
+    expect(next.unfinished()).toEqual([]);
+    expect(failed.unfinished).toThrow("could not confirm storage");
+    expect(collector.checkProgress().completed).toEqual([
+      {
+        node: "pupa",
+        probe: "fast",
+        sequence: next.sequence,
+        unrecordedThrough: failed.sequence,
+      },
+    ]);
+  });
+
   // Three pairs through a limit of two: the third waits for a slot, and the
   // budget has to say so.
   it("budgets the run from the queue it has just filled", async () => {

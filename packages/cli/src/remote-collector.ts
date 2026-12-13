@@ -46,8 +46,8 @@ export class RemoteCollector {
     this.remote = options.remote;
   }
 
-  state(): Promise<StateResponse> {
-    return this.call((client) => client.state());
+  state(signal?: AbortSignal): Promise<StateResponse> {
+    return this.call((client) => client.state(signal));
   }
 
   incidents(query: IncidentListQuery): Promise<IncidentListResponse> {

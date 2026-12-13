@@ -12,15 +12,21 @@ export interface Task {
   node: ResolvedNode;
   probeName: string;
   scheduledAtMs?: number | undefined;
+  forcedSequence?: number;
 }
 
+/** A failed measurement still counts as recorded if its write succeeded. */
+export type TaskResult = "recorded" | "unrecorded";
+
 export interface ForcedRun {
+  sequence: number;
   /** In config order; empty when nothing matched. */
   tasks: Task[];
   /** Probes with a pair mid-run when forced: it runs again, one wave more. */
   deferredProbes: ReadonlySet<string>;
   /** Settles once every pair in `tasks` has finished its forced run. */
   finished: Promise<void>;
+  /** Throws if a dispatch belonging to this request was not recorded. */
   unfinished: () => Task[];
 }
 
@@ -29,6 +35,7 @@ export interface ForcedRun {
 interface RunWaiter {
   waiting: Set<string>;
   running: Set<string>;
+  unrecorded: boolean;
   finished: Promise<void>;
   resolve: () => void;
 }
@@ -48,7 +55,8 @@ interface Pair {
 export class Scheduler {
   /** The interval repetition each pair was last dispatched for. */
   private readonly lastDispatchedSlot = new Map<string, number>();
-  private readonly forcedKeys = new Set<string>();
+  private readonly forcedSequences = new Map<string, number>();
+  private sequence = 0;
   private readonly inFlight = new Set<string>();
   private readonly runWaiters = new Set<RunWaiter>();
   private timer?: NodeJS.Timeout | undefined;
@@ -69,8 +77,8 @@ export class Scheduler {
       if (!live.has(key)) this.lastDispatchedSlot.delete(key);
     }
 
-    for (const key of this.forcedKeys) {
-      if (!live.has(key)) this.forcedKeys.delete(key);
+    for (const key of this.forcedSequences.keys()) {
+      if (!live.has(key)) this.forcedSequences.delete(key);
     }
 
     // A pair that will never be dispatched must not hold a forced run open.
@@ -122,11 +130,14 @@ export class Scheduler {
   // is for these pairs alone: the whole queue would hold `check achilles
   // system` hostage to a reachability wave on other nodes.
   runNow(nodeName?: string, probeNames?: readonly string[]): ForcedRun {
+    const sequence = ++this.sequence;
     const forcedPairs: { task: Task; key: string }[] = [];
     const deferredProbes = new Set<string>();
 
     for (const { task, key } of this.pairs(nodeName, probeNames)) {
-      this.forcedKeys.add(key);
+      // Requests queued behind the same in-flight pair share its next
+      // dispatch. That dispatch covers all requests up to the latest one.
+      this.forcedSequences.set(key, sequence);
       forcedPairs.push({ task, key });
 
       if (this.inFlight.has(key)) deferredProbes.add(task.probeName);
@@ -138,25 +149,33 @@ export class Scheduler {
     this.tick();
 
     return {
+      sequence,
       tasks: forcedPairs.map((entry) => entry.task),
       deferredProbes,
       finished: waiter.finished,
-      unfinished: () =>
-        forcedPairs
+      unfinished: () => {
+        if (waiter.unrecorded)
+          throw new Error("could not confirm storage of the forced check");
+        return forcedPairs
           .filter(
             ({ key }) => waiter.waiting.has(key) || waiter.running.has(key),
           )
-          .map((entry) => entry.task),
+          .map((entry) => entry.task);
+      },
     };
   }
 
-  complete(task: Task): void {
+  complete(task: Task, result: TaskResult = "recorded"): void {
     const key = scheduleKey(task.node.config.name, task.probeName);
 
     this.inFlight.delete(key);
 
     for (const waiter of this.runWaiters) {
-      if (waiter.running.delete(key)) this.settleIfDone(waiter);
+      // Only waiters sharing this dispatch own its result. Another may
+      // have finished this pair already or still be waiting for the next.
+      if (!waiter.running.delete(key)) continue;
+      if (result === "unrecorded") waiter.unrecorded = true;
+      this.settleIfDone(waiter);
     }
   }
 
@@ -170,18 +189,22 @@ export class Scheduler {
         continue;
       }
 
-      const wasForced = this.forcedKeys.delete(key);
+      const forcedSequence = this.forcedSequences.get(key);
+      if (forcedSequence !== undefined) {
+        this.forcedSequences.delete(key);
+        task.forcedSequence = forcedSequence;
+      }
       let scheduledAtMs: number | undefined;
 
       // No interval: only a forced run dispatches it. No slot either, so one
       // given an interval later waits for its own offset.
       if (resolvedProbe.interval === null) {
         this.lastDispatchedSlot.delete(key);
-        if (!wasForced) continue;
+        if (forcedSequence === undefined) continue;
       } else {
         const intervalMs = resolvedProbe.interval * 1000;
         const slot = intervalSlotAt(now, intervalMs, key);
-        if (!wasForced && !this.isDue(key, slot)) continue;
+        if (forcedSequence === undefined && !this.isDue(key, slot)) continue;
 
         this.lastDispatchedSlot.set(
           key,
@@ -233,6 +256,7 @@ export class Scheduler {
     const waiter: RunWaiter = {
       waiting: new Set(keys),
       running: new Set(),
+      unrecorded: false,
       finished,
       resolve,
     };

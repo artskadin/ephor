@@ -97,8 +97,14 @@ export class ApiClient {
         : redactToken(origin, options.token);
   }
 
-  async state(): Promise<StateResponse> {
-    const answer = await this.request("GET", "/api/state");
+  async state(signal?: AbortSignal): Promise<StateResponse> {
+    const answer = await this.request(
+      "GET",
+      "/api/state",
+      undefined,
+      undefined,
+      signal,
+    );
     if (namesNodesTheOldWay(answer)) throw this.incompatibleCollector(answer);
 
     if (!isStateResponse(answer)) {
@@ -233,7 +239,7 @@ export class ApiClient {
     );
 
     if (namesNodesTheOldWay(answer)) throw this.incompatibleCollector(answer);
-    if (!isCheckResponse(answer)) {
+    if (!isCheckResponse(answer, request)) {
       throw this.badAnswer("/api/check", "is not a check result");
     }
 
@@ -274,13 +280,14 @@ export class ApiClient {
     path: string,
     body?: unknown,
     timeoutMs = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    cancellation?: AbortSignal,
   ): Promise<unknown> {
     const { apiUrl, token, tunnel } = this.options;
     const deadline = AbortSignal.timeout(timeoutMs);
-    const signal =
-      tunnel === undefined
-        ? deadline
-        : AbortSignal.any([deadline, tunnel.agent.signal]);
+    const signals = [deadline];
+    if (tunnel) signals.push(tunnel.agent.signal);
+    if (cancellation) signals.push(cancellation);
+    const signal = AbortSignal.any(signals);
     let bodyText: string | undefined;
     let response: Response;
 

@@ -63,6 +63,7 @@ export {
 } from "./api/metrics-query";
 export type {
   AcknowledgementResponse,
+  CheckProgress,
   CheckResponse,
   ErrorResponse,
   HealthResponse,

@@ -1,11 +1,14 @@
 import {
   type Acknowledgement,
+  type CheckRequest,
   type CheckResponse,
   isDecisiveCount,
   isMetricStatus,
   isVerdict,
+  type NodeState,
   type ProbeNotRun,
   type StateResponse,
+  selectProbeNames,
 } from "@ephorate/core";
 
 /** Validate the fields the client consumes while allowing added wire fields. */
@@ -15,13 +18,19 @@ export function isStateResponse(value: unknown): value is StateResponse {
     Number.isFinite(value.now) &&
     (value.version === undefined || typeof value.version === "string") &&
     Array.isArray(value.nodes) &&
-    value.nodes.every(isNodeState)
+    value.nodes.every(isNodeState) &&
+    (value.checkProgress === undefined ||
+      (hasCollectorId(value.checkProgress) &&
+        validPairs(value.checkProgress.completed, value.nodes, true)))
   );
 }
 
-export function isCheckResponse(value: unknown): value is CheckResponse {
+export function isCheckResponse(
+  value: unknown,
+  request: CheckRequest,
+): value is CheckResponse {
   if (!isStateResponse(value)) return false;
-  const { startedAt, pending, complete, notRun } =
+  const { startedAt, pending, complete, notRun, pendingTasks } =
     value as Partial<CheckResponse>;
   if (
     !Number.isFinite(startedAt) ||
@@ -33,9 +42,63 @@ export function isCheckResponse(value: unknown): value is CheckResponse {
     return false;
   }
 
+  if (pendingTasks !== undefined) {
+    if (
+      complete ||
+      !hasCollectorId(pendingTasks) ||
+      !isSequence(pendingTasks.sequence) ||
+      !validPairs(pendingTasks.pairs, value.nodes, false)
+    )
+      return false;
+    const names = new Set(pendingTasks.pairs.map(({ node }) => node));
+    return (
+      names.size === pending.length &&
+      pending.every((name) => names.delete(name)) &&
+      pendingTasks.pairs.every(
+        ({ node, probe }) =>
+          (request.node === undefined || node === request.node) &&
+          selectProbeNames(request, [probe]).length === 1,
+      )
+    );
+  }
   if (pending.length === 0) return true;
   const nodeNames = new Set(value.nodes.map(({ name }) => name));
   return pending.every((name) => nodeNames.has(name));
+}
+
+function hasCollectorId(value: unknown): value is Record<string, unknown> {
+  return (
+    isRecord(value) &&
+    typeof value.collectorId === "string" &&
+    value.collectorId.length > 0
+  );
+}
+
+function isSequence(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function validPairs(
+  value: unknown,
+  nodes: NodeState[],
+  completed: boolean,
+): boolean {
+  if (!Array.isArray(value)) return false;
+  const available = new Map(
+    nodes.map((node) => [node.name, new Set(node.probes)]),
+  );
+  return value.every(
+    (pair) =>
+      isRecord(pair) &&
+      typeof pair.node === "string" &&
+      typeof pair.probe === "string" &&
+      available.get(pair.node)?.delete(pair.probe) &&
+      (!completed ||
+        (isSequence(pair.sequence) &&
+          (pair.unrecordedThrough === undefined ||
+            (isSequence(pair.unrecordedThrough) &&
+              pair.unrecordedThrough <= pair.sequence)))),
+  );
 }
 
 export function isProbeNotRun(value: unknown): value is ProbeNotRun {
@@ -59,7 +122,7 @@ export function isAcknowledgement(value: unknown): value is Acknowledgement {
   );
 }
 
-function isNodeState(value: unknown): boolean {
+function isNodeState(value: unknown): value is NodeState {
   return (
     isRecord(value) &&
     typeof value.name === "string" &&

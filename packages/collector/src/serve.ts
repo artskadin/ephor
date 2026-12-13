@@ -88,6 +88,7 @@ export async function serve(options: ServeOptions): Promise<Daemon> {
             sleep(ms, AbortSignal.any([signal, stopping.signal])),
           startedAt: Math.floor(Date.now() / 1000),
           runningTasks: () => collector.runningTasks,
+          checkProgress: () => collector.checkProgress(),
           queues: () => collector.queues(),
           sshQueues: () => collector.sshQueues(),
           forceRun: (nodeName, probeNames) =>

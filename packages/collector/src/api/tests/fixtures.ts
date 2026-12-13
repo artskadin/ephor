@@ -166,10 +166,12 @@ export function depsOf(
     sleep: () => new Promise(() => {}),
     startedAt: NOW - 3600,
     runningTasks: () => 2,
+    checkProgress: () => ({ collectorId: "fixture", completed: [] }),
     queues: () => QUEUES,
     sshQueues: () => SSH_QUEUES,
     forceRun: (node, probe) => ({
       ...scheduler.runNow(node, probe),
+      collectorId: "fixture",
       budgetMs: BUDGET_MS,
     }),
     ...overrides,

@@ -100,6 +100,16 @@ export async function checkOnce(
       startedAt,
       complete: unfinished.length === 0,
       pending: [...new Set(unfinished.map((task) => task.node.config.name))],
+      ...(unfinished.length > 0 && {
+        pendingTasks: {
+          collectorId: run.collectorId,
+          sequence: run.sequence,
+          pairs: unfinished.map((task) => ({
+            node: task.node.config.name,
+            probe: task.probeName,
+          })),
+        },
+      }),
       notRun: listProbesNotRun(deps.nodes, request, probeNamesToRun),
     },
   };

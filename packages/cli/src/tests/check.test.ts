@@ -360,6 +360,50 @@ describe("ephor check through the daemon", () => {
     },
   );
 
+  it("waits for the requested reachability run, not the next system sample or a newer second", async () => {
+    const state = stateReportedAt(NOW);
+    const pair = { node: "achilles", probe: "reachability" };
+    const collectorId = "fixture";
+    const progress = (sequence: number): StateResponse => ({
+      ...state,
+      checkProgress: {
+        collectorId,
+        completed: [
+          { node: "achilles", probe: "system", sequence: 2 },
+          { ...pair, sequence },
+        ],
+      },
+    });
+    const collector = await collectorOf(state, {
+      check: {
+        ...state,
+        startedAt: NOW,
+        complete: false,
+        pending: ["achilles"],
+        pendingTasks: { collectorId, sequence: 2, pairs: [pair] },
+      },
+      // The first GET is still the earlier dispatch. The second includes
+      // a coalesced request. Even the readings and timestamps are identical.
+      statesInOrder: [progress(1), progress(3)],
+    });
+    cleanups.push(collector.close);
+    const run = await ephor(["check", "achilles", "--json"], {
+      EPHOR_API_URL: collector.url,
+      EPHOR_TOKEN: TOKEN,
+    });
+    expect(run.code, run.stderr).toBe(0);
+    expect(
+      collector.requests.map(({ method, url }) => `${method} ${url}`),
+    ).toEqual(["POST /api/check", "GET /api/state", "GET /api/state"]);
+    const result = JSON.parse(run.stdout) as CheckResponse;
+    expect(result).toMatchObject({
+      startedAt: NOW,
+      complete: true,
+      pending: [],
+    });
+    expect(result.pendingTasks).toBeUndefined();
+  }, 15000);
+
   it("polls /api/state after an incomplete answer until every pair reported", async () => {
     const startedAt = NOW - 10;
     const before = stateReportedAt(startedAt - 60);

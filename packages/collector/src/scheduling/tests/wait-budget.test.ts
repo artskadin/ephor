@@ -45,6 +45,7 @@ const taskOf = (probeName: string, node = "achilles"): Task => ({
 });
 
 const runOf = (tasks: Task[], deferredProbes: string[] = []): ForcedRun => ({
+  sequence: 1,
   tasks,
   deferredProbes: new Set(deferredProbes),
   finished: Promise.resolve(),

@@ -1,17 +1,22 @@
 import {
   CHECK_MAX_WAIT_SECONDS,
+  createLogger,
   endpointScope,
   type MetricPoint,
   machineScope,
+  type ProbeOutcome,
   parseConfig,
   reachabilityRegionScope,
   resolveConfig,
   resolveEndpoints,
 } from "@ephorate/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { Collector } from "../../collector";
+import { ProbeRegistry } from "../../probes/registry";
 import type { Task } from "../../scheduling/scheduler";
+import { SqliteStorage } from "../../storage/sqlite-storage";
 import { withProbesOn } from "../../tests/fixtures/probes-on";
-import { postCheck } from "../handlers";
+import { getState, postCheck } from "../handlers";
 import { depsOf, NOW, schedulerOf, TEST_PROBES } from "./fixtures";
 
 /** Two reachable nodes and one with no ssh, so `system` cannot run there. */
@@ -56,6 +61,7 @@ function checkWorld(configInput: Record<string, unknown> = FLEET) {
     now: () => clock.now,
     forceRun: (node, probe) => ({
       ...scheduler.runNow(node, probe),
+      collectorId: "fixture",
       budgetMs: cap.budgetMs,
     }),
     sleep: (ms, signal): Promise<void> => {
@@ -110,7 +116,170 @@ function finish(
   }
 }
 
+function collectorWithSlowReachability(
+  storage: SqliteStorage,
+  wait: () => Promise<void>,
+  outcome: ProbeOutcome<unknown>,
+) {
+  const registry = new ProbeRegistry();
+  for (const descriptor of TEST_PROBES) {
+    registry.register({
+      descriptor,
+      run: async () => {
+        if (descriptor.name === "reachability") await wait();
+        return outcome;
+      },
+      toMetrics: () => [],
+    });
+  }
+  return new Collector({
+    config: parseConfig(
+      withProbesOn({ nodes: [FLEET.nodes[0]] }, registry.names()),
+      registry.descriptors(),
+    ),
+    registry,
+    storage,
+    logger: createLogger({ level: "silent" }),
+  });
+}
+
 describe("postCheck", () => {
+  it.each(["waiting", "polling"])(
+    "keeps a recorded system result when another request loses its write while the first is %s",
+    async (phase) => {
+      const storage = new SqliteStorage(":memory:");
+      const release = Promise.withResolvers<void>();
+      const collector = collectorWithSlowReachability(
+        storage,
+        () => release.promise,
+        { ok: true, data: {}, durationMs: 1 },
+      );
+      const cap = Promise.withResolvers<void>();
+      const deps = depsOf([], {
+        storage,
+        nodes: collector.nodes,
+        forceRun: (node, probes) => collector.runNow(node, probes),
+        checkProgress: () => collector.checkProgress(),
+        sleep: () => cap.promise,
+      });
+      try {
+        await storage.migrate();
+        const first = postCheck(deps, { node: "achilles" });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(collector.runningTasks).toBe(1);
+        expect(collector.checkProgress().completed).toMatchObject([
+          { probe: "system" },
+        ]);
+        if (phase === "polling") {
+          cap.resolve();
+          expect((await first)?.pendingTasks?.pairs).toEqual([
+            { node: "achilles", probe: "reachability" },
+          ]);
+        }
+
+        vi.spyOn(storage, "write").mockRejectedValueOnce(
+          new Error("write failed"),
+        );
+        await expect(
+          postCheck(
+            { ...deps, sleep: () => new Promise(() => {}) },
+            { node: "achilles", probe: "system" },
+          ),
+        ).rejects.toThrow("could not confirm storage");
+
+        release.resolve();
+        const answer = await first;
+        if (phase === "waiting") {
+          expect(answer).toMatchObject({ complete: true, pending: [] });
+        } else {
+          await vi.waitFor(() => expect(collector.runningTasks).toBe(0));
+          expect(
+            (await getState(deps)).checkProgress?.completed,
+          ).toContainEqual({
+            node: "achilles",
+            probe: "reachability",
+            sequence: answer?.pendingTasks?.sequence,
+          });
+        }
+        expect(
+          (await storage.latest()).map((point) => point.metric).sort(),
+        ).toEqual(["reachability.up", "system.up"]);
+      } finally {
+        release.resolve();
+        await collector.stop();
+        await storage.close();
+      }
+    },
+  );
+
+  it("confirms a failed measurement even when SQLite replaces an identical same-second reading", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(NOW * 1000);
+    const storage = new SqliteStorage(":memory:");
+    const release = Promise.withResolvers<void>();
+    let hold = false;
+    const collector = collectorWithSlowReachability(
+      storage,
+      () => (hold ? release.promise : Promise.resolve()),
+      {
+        ok: false,
+        error: { kind: "bad_response", detail: "fixture" },
+        durationMs: 1,
+      },
+    );
+    let finished: Promise<void> | undefined;
+    const deps = depsOf([], {
+      storage,
+      nodes: collector.nodes,
+      forceRun: (node, probes) => {
+        const run = collector.runNow(node, probes);
+        finished = run.finished;
+        return run;
+      },
+      checkProgress: () => collector.checkProgress(),
+      // Let the unblocked probe finish before ending the API wait.
+      sleep: () => new Promise((resolve) => setImmediate(resolve)),
+    });
+    try {
+      await storage.migrate();
+      const previous = collector.runNow();
+      await previous.finished;
+      hold = true;
+      const answer = await postCheck(deps, { node: "achilles" });
+      const pending = answer?.pendingTasks;
+      if (!pending) throw new Error("expected a pending check");
+      const pair = { node: "achilles", probe: "reachability" };
+      expect(pending.pairs).toEqual([pair]);
+      expect(pending.sequence).toBeGreaterThan(previous.sequence);
+      const before = await getState(deps);
+      expect(before.checkProgress?.completed).toContainEqual({
+        ...pair,
+        sequence: previous.sequence,
+      });
+      release.resolve();
+      await finished;
+      const after = await getState(deps);
+      expect(after.nodes).toEqual(before.nodes);
+      expect(after.nodes[0]?.metrics).toContainEqual(
+        expect.objectContaining({
+          metric: "reachability.up",
+          ok: false,
+          ts: NOW,
+        }),
+      );
+      expect(after.checkProgress?.collectorId).toBe(pending.collectorId);
+      expect(after.checkProgress?.completed).toContainEqual({
+        ...pair,
+        sequence: pending.sequence,
+      });
+    } finally {
+      release.resolve();
+      await finished;
+      clock.mockRestore();
+      await collector.stop();
+      await storage.close();
+    }
+  });
+
   it("is undefined for a node that is not configured, and forces nothing", async () => {
     const world = checkWorld();
 
@@ -316,7 +485,15 @@ describe("postCheck", () => {
     }
     const response = await answer;
 
-    expect(response).toMatchObject({ complete: false, pending: ["achilles"] });
+    expect(response).toMatchObject({
+      complete: false,
+      pending: ["achilles"],
+      pendingTasks: {
+        collectorId: "fixture",
+        sequence: expect.any(Number),
+        pairs: [{ node: "achilles", probe: "reachability" }],
+      },
+    });
   });
 
   it("waits the collector's budget when it fits under the ceiling", async () => {

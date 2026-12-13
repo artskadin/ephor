@@ -488,6 +488,52 @@ describe("Scheduler", () => {
       expect(await isSettled(second.finished)).toBe(true);
     });
 
+    it("keeps an earlier dispatch separate from two requests sharing the next one", async () => {
+      const first = scheduler.runNow("pupa", ["fast"]);
+      const running = firstDispatched();
+      dispatched = [];
+      const second = scheduler.runNow("pupa", ["fast"]);
+      const third = scheduler.runNow("pupa", ["fast"]);
+      expect(running.forcedSequence).toBe(first.sequence);
+      expect(first.sequence).toBeLessThan(second.sequence);
+      expect(second.sequence).toBeLessThan(third.sequence);
+
+      scheduler.complete(running);
+      scheduler.tick();
+      expect(dispatched).toHaveLength(1);
+      const shared = firstDispatched();
+      expect(shared.forcedSequence).toBe(third.sequence);
+      scheduler.complete(shared);
+      await Promise.all([second.finished, third.finished]);
+    });
+
+    it("attributes a lost write only to the requests sharing that dispatch", async () => {
+      const first = scheduler.runNow("pupa", ["fast"]);
+      const running = firstDispatched();
+      dispatched = [];
+      const second = scheduler.runNow("pupa", ["fast"]);
+      const third = scheduler.runNow("pupa", ["fast"]);
+      scheduler.complete(running);
+      scheduler.tick();
+      const shared = firstDispatched();
+      dispatched = [];
+      const next = scheduler.runNow("pupa", ["fast"]);
+      scheduler.complete(shared, "unrecorded");
+      scheduler.tick();
+      scheduler.complete(firstDispatched());
+
+      await Promise.all([
+        first.finished,
+        second.finished,
+        third.finished,
+        next.finished,
+      ]);
+      expect(first.unfinished()).toEqual([]);
+      expect(second.unfinished).toThrow("could not confirm storage");
+      expect(third.unfinished).toThrow("could not confirm storage");
+      expect(next.unfinished()).toEqual([]);
+    });
+
     it("does not stay open for a pair whose node was removed before it ran", async () => {
       scheduler.runNow("pupa", ["fast"]);
       dispatched = [];

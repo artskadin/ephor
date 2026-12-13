@@ -34,7 +34,7 @@ import { lastLine } from "../tunnel";
 export interface CollectorClient extends CollectorAddress {
   apiUrl: string;
   check(request: CheckRequest): Promise<CheckResponse>;
-  state(): Promise<StateResponse>;
+  state(signal?: AbortSignal): Promise<StateResponse>;
 }
 
 interface CheckOptions {
@@ -146,9 +146,8 @@ async function olderServeMessage(
 
 /**
  * The daemon gave up waiting at its cap, not the run: `/api/state` is
- * polled, never a second POST (that would force again). A pair is done
- * once its `<probe>.up` is newer than in the daemon's answer: nothing
- * else runs that pair while the forced task is in flight.
+ * polled, never a second POST (that would force again). Timestamps
+ * cannot distinguish a previous dispatch or two runs in one second.
  */
 async function awaitPending(
   client: CollectorClient,
@@ -156,11 +155,12 @@ async function awaitPending(
   options: CheckOptions,
 ): Promise<CheckResponse> {
   const { request, note } = options;
-  const deadline = Date.now() + CHECK_MAX_WAIT_SECONDS * 1000;
+  const deadline = performance.now() + CHECK_MAX_WAIT_SECONDS * 1000;
   const baseline = new Map(
     response.nodes.map((node) => [node.name, node] as const),
   );
   let pending = response.pending;
+  let pendingTasks = response.pendingTasks;
   let state: StateResponse = response;
   let lastNoted = "";
 
@@ -169,18 +169,47 @@ async function awaitPending(
     if (line !== lastNoted) note(line);
     lastNoted = line;
 
-    if (Date.now() >= deadline) {
-      note(
-        `giving up after ${CHECK_MAX_WAIT_SECONDS} s: what follows is incomplete`,
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) break;
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(remaining, POLL_INTERVAL_MS)),
+    );
+    const latest = await pollBefore(client, deadline);
+    if (!latest || performance.now() >= deadline) break;
+    state = latest;
+
+    if (pendingTasks) {
+      const progress = state.checkProgress;
+      if (progress?.collectorId !== pendingTasks.collectorId) {
+        throw new UsageError(
+          "the collector changed or lost check progress; cannot confirm completion",
+        );
+      }
+      const { sequence } = pendingTasks;
+      const completed = new Map(
+        progress.completed.map((task) => [
+          JSON.stringify([task.node, task.probe]),
+          task,
+        ]),
       );
-      break;
+      const pairs = pendingTasks.pairs.filter(({ node, probe }) => {
+        const task = completed.get(JSON.stringify([node, probe]));
+        if (
+          task?.unrecordedThrough !== undefined &&
+          task.unrecordedThrough >= sequence
+        ) {
+          throw new UsageError(
+            "the collector could not record a check result; cannot confirm completion",
+          );
+        }
+        return !task || task.sequence < sequence;
+      });
+      pendingTasks = { ...pendingTasks, pairs };
+      pending = [...new Set(pairs.map(({ node }) => node))];
+      continue;
     }
 
-    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
-    state = await client.state();
-
-    // A pending node missing from the state stays pending: silently done
-    // would be a lie.
+    // Older collectors report only node names.
     pending = pending.filter((name) => {
       const latestNode = state.nodes.find((node) => node.name === name);
       const baselineNode = baseline.get(name);
@@ -193,13 +222,41 @@ async function awaitPending(
     });
   }
 
+  if (pending.length > 0) {
+    note(
+      `giving up after ${CHECK_MAX_WAIT_SECONDS} s: what follows is incomplete`,
+    );
+  }
   return {
     ...state,
     startedAt: response.startedAt,
     complete: pending.length === 0,
     pending,
+    ...(pendingTasks && pending.length > 0 && { pendingTasks }),
     notRun: response.notRun,
   };
+}
+
+async function pollBefore(
+  client: CollectorClient,
+  deadline: number,
+): Promise<StateResponse | undefined> {
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) return undefined;
+  const cancellation = new AbortController();
+  const expired = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => {
+    expired.resolve(undefined);
+    cancellation.abort();
+  }, Math.ceil(remaining));
+  try {
+    return await Promise.race([
+      client.state(cancellation.signal),
+      expired.promise,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** A probe not enabled on the node cannot report, so it does not count. */
@@ -208,19 +265,23 @@ function hasReportedSince(
   baselineNode: NodeState,
   request: CheckRequest,
 ): boolean {
-  return selectProbeNames(request, latestNode.probes).every((probeName) => {
-    const metric = `${probeName}.up`;
-    const previous = baselineNode.metrics.find(
-      (view) => view.metric === metric,
-    )?.ts;
-    const current = latestNode.metrics.find(
-      (view) => view.metric === metric,
-    )?.ts;
+  const probes = selectProbeNames(request, baselineNode.probes);
+  return (
+    probes.length > 0 &&
+    probes.every((probeName) => {
+      const metric = `${probeName}.up`;
+      const previous = baselineNode.metrics.find(
+        (view) => view.metric === metric,
+      )?.ts;
+      const current = latestNode.metrics.find(
+        (view) => view.metric === metric,
+      )?.ts;
 
-    return (
-      current !== undefined && (previous === undefined || current > previous)
-    );
-  });
+      return (
+        current !== undefined && (previous === undefined || current > previous)
+      );
+    })
+  );
 }
 
 async function checkHere(options: CheckOptions): Promise<CheckResponse> {
@@ -305,7 +366,11 @@ async function checkOverSsh(
 
   if (result.code === 0) {
     const answer = jsonIn(result.stdout);
-    if (isCheckResponse(answer) && !namesNodesTheOldWay(answer)) return answer;
+    if (
+      isCheckResponse(answer, options.request) &&
+      !namesNodesTheOldWay(answer)
+    )
+      return answer;
 
     throw new UsageError(await olderEphorMessage(remote));
   }

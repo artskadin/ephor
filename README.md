@@ -625,6 +625,32 @@ returned an answer, even if that answer reports a monitored problem.
 Exit code `2` means the command failed. For scripts, read the result in
 `--json` rather than treating a monitored outage as a command failure.
 
+### Waiting for a long `check`
+
+`POST /api/check` waits up to 240 seconds. If it returns `complete: false`,
+the CLI polls `GET /api/state` for up to another 240 seconds without
+forcing a second run. `pending` lists nodes. `pendingTasks` identifies
+the collector instance, request sequence and remaining node/probe pairs.
+For example, once `system` finishes, the CLI waits only for the pending
+`reachability` check on that node.
+
+The collector keeps the latest finished forced sequence per pair in
+memory (`checkProgress.completed`). A failed measurement counts as a
+finished task. Scheduled samples do not advance these numbers. One run
+can satisfy several queued requests, even in the same second. While the
+POST is waiting, a failed write affects only requests sharing that task.
+It cannot undo a result already recorded for another request.
+
+During polling, `unrecordedThrough` marks the last sequence whose result
+could not be stored. The CLI cannot confirm a still-pending pair across
+a failed write for that pair or a collector restart. On timeout it
+reports the remaining work with `complete: false`.
+
+Older collectors return only `pending`. The CLI then needs a newer
+`<probe>.up` timestamp for each selected probe on those nodes. This can
+mean waiting for the next scheduled reading of an already finished
+probe, or missing two measurements made in the same second.
+
 ## If something doesn't work
 
 | What you see | What to check |

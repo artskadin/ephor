@@ -3,6 +3,7 @@ import {
   type AcknowledgeRequest,
   buildNodeState,
   CHECK_MAX_WAIT_SECONDS,
+  type CheckProgress,
   type CheckRequest,
   type CheckResponse,
   type CoverageGapListQuery,
@@ -35,6 +36,7 @@ import { type CheckDeps, checkOnce } from "../check";
 // Handlers know nothing about HTTP; Fastify lives in `server.ts` alone.
 
 export interface ApiDeps extends CheckDeps {
+  checkProgress: () => CheckProgress;
   /** Rejects when `signal` aborts, which the collector does on shutdown. */
   sleep: (ms: number, signal: AbortSignal) => Promise<void>;
   /** Unix seconds. */
@@ -185,6 +187,8 @@ export async function getState(deps: ApiDeps): Promise<StateResponse> {
 
   return {
     now,
+    // Never confirm a task committed after the snapshot of metrics.
+    checkProgress: deps.checkProgress(),
     nodes: buildNodeState({
       nodes: deps.nodes,
       points: await deps.storage.latest(),

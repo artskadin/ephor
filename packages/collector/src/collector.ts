@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import {
   type Acknowledgement,
   buildNodeState,
+  type CheckProgress,
   type Config,
   endpointScope,
   type Logger,
@@ -33,7 +35,12 @@ import type { ProbeRegistry } from "./probes/registry";
 import { runWithRetry } from "./probes/with-retry";
 import { systemClock } from "./scheduling/clock";
 import { scheduleKey } from "./scheduling/jitter";
-import { type ForcedRun, Scheduler, type Task } from "./scheduling/scheduler";
+import {
+  type ForcedRun,
+  Scheduler,
+  type Task,
+  type TaskResult,
+} from "./scheduling/scheduler";
 import { TaskExecutor } from "./scheduling/task-executor";
 import { waitBudgetMs } from "./scheduling/wait-budget";
 import { WakeWatch } from "./scheduling/wake-watch";
@@ -46,11 +53,17 @@ interface CollectorOptions {
 }
 
 export interface CheckRun extends ForcedRun {
+  collectorId: string;
   /** Milliseconds the run can take under the current queues. */
   budgetMs: number;
 }
 
 export class Collector {
+  private readonly collectorId = randomUUID();
+  private readonly completedChecks = new Map<
+    string,
+    CheckProgress["completed"][number]
+  >();
   private readonly scheduler: Scheduler;
   private readonly taskExecutor: TaskExecutor;
   private readonly resolvedNodes: ResolvedNode[];
@@ -84,7 +97,7 @@ export class Collector {
         options.registry.descriptors(),
       ),
       handler: (task) => this.runProbe(task),
-      onTaskFinished: (task) => this.scheduler.complete(task),
+      onTaskFinished: (task, result) => this.finishTask(task, result),
       logger: options.logger,
     });
 
@@ -158,7 +171,15 @@ export class Collector {
 
     return {
       ...run,
+      collectorId: this.collectorId,
       budgetMs: waitBudgetMs(run, (probeName) => this.queueState(probeName)),
+    };
+  }
+
+  checkProgress(): CheckProgress {
+    return {
+      collectorId: this.collectorId,
+      completed: [...this.completedChecks.values()],
     };
   }
 
@@ -190,18 +211,35 @@ export class Collector {
     return this.resolvedNodes;
   }
 
+  private finishTask(task: Task, result: TaskResult): void {
+    this.scheduler.complete(task, result);
+    const sequence = task.forcedSequence;
+    if (sequence === undefined) return;
+
+    const node = task.node.config.name;
+    const probe = task.probeName;
+    const key = scheduleKey(node, probe);
+    // Polling clients have only the latest progress for each pair. A
+    // later write must not confirm a result that was never recorded.
+    const unrecordedThrough =
+      result === "unrecorded"
+        ? sequence
+        : this.completedChecks.get(key)?.unrecordedThrough;
+    this.completedChecks.set(key, {
+      node,
+      probe,
+      sequence,
+      ...(unrecordedThrough !== undefined && { unrecordedThrough }),
+    });
+  }
+
   private async runProbe(task: Task): Promise<void> {
     const probe = this.options.registry.get(task.probeName);
     const resolvedProbe = task.node.probes.get(task.probeName);
     const nodeConfig = task.node.config;
 
     if (!probe || !resolvedProbe) {
-      this.options.logger.error("task names a probe that is not resolved", {
-        node: nodeConfig.name,
-        probe: task.probeName,
-      });
-
-      return;
+      throw new Error("task names a probe that is not resolved");
     }
 
     const timeoutMs = resolvedProbe.timeout * 1000;
